@@ -97,6 +97,19 @@ describe("WebhooksController", () => {
         ).rejects.toThrow(BadRequestException);
       });
 
+      it("accepts a lifetime purchase, which has a null expiration", async () => {
+        const event = {
+          id: "evt_life",
+          type: "NON_RENEWING_PURCHASE",
+          app_user_id: "user_abc",
+          period_type: "NORMAL",
+          expiration_at_ms: null,
+        };
+        await expect(
+          controller.handleRevenueCatWebhook({ event }, VALID_AUTH)
+        ).resolves.toEqual({ received: true });
+      });
+
       it("accepts valid minimal payload (id + type only)", async () => {
         const payload = { event: { id: "evt_min", type: "TEST" } };
         await expect(

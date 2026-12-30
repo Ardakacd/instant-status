@@ -119,7 +119,7 @@ const RevenueCatWebhookSchema = z.object({
     product_id: z.string().optional(),
     period_type: z.enum(["NORMAL", "TRIAL", "INTRO"]).optional(),
     purchased_at_ms: z.number().optional(),
-    expiration_at_ms: z.number().optional(),
+    expiration_at_ms: z.number().nullish(), // null for lifetime purchases
     environment: z.enum(["SANDBOX", "PRODUCTION"]).optional(),
     entitlement_ids: z.array(z.string()).nullish(), // RC test payloads often send null
   }),
