@@ -108,8 +108,7 @@
       <div class="logo">✉️</div>
       <h1 id="title">Verifying Your Email...</h1>
       <p id="message">
-        We're opening the InstantStatus app to complete email verification. 
-        Please wait a moment...
+        Please wait while we verify your email address...
       </p>
       <div id="spinner" class="spinner"></div>
       <div id="status" class="status-message" style="display: none;"></div>
@@ -122,15 +121,18 @@
     <script src="/firebase-config.js"></script>
     <!-- Firebase SDK -->
     <script type="module">
-      import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
-      import { getAuth, applyActionCode } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
-
-      const firebaseConfig = window.__FIREBASE_CONFIG__ || {};
-      if (!firebaseConfig.apiKey) {
-        throw new Error("Firebase config missing. Run: node scripts/generate-firebase-config.js");
+      // Loaded on demand so that a failed download ends in an error message, not an endless spinner
+      async function applyCode(code) {
+        const [{ initializeApp }, { getAuth, applyActionCode }] = await Promise.all([
+          import("https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js"),
+          import("https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js"),
+        ]);
+        const firebaseConfig = window.__FIREBASE_CONFIG__ || {};
+        if (!firebaseConfig.apiKey) {
+          throw new Error("Firebase config missing. Run: node scripts/generate-firebase-config.js");
+        }
+        await applyActionCode(getAuth(initializeApp(firebaseConfig)), code);
       }
-      const app = initializeApp(firebaseConfig);
-      const auth = getAuth(app);
 
       // Extract mode and oobCode from URL query parameters
       const urlParams = new URLSearchParams(window.location.search);
@@ -143,90 +145,82 @@
       const statusEl = document.getElementById("status");
       const buttonEl = document.getElementById("button");
 
-      // Universal link that will open the app if installed
-      let universalLink = "https://instantstatus.app/verify";
-      if (mode && oobCode) {
-        universalLink = `https://instantstatus.app/verify?mode=${mode}&oobCode=${oobCode}`;
-      }
+      // The app's own scheme: iOS never opens the app for a link to the site it is already on,
+      // so an https link here would only reload this page and try the used code again.
+      const APP_URL = "instant-status://verify?mode=verifyEmail";
+      const isPhone =
+        /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) ||
+        (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); // iPad Safari
 
-      // Update button href
-      buttonEl.href = universalLink;
-
-      // Function to show error state
-      function showError(message) {
-        titleEl.textContent = "Unable to Verify";
-        messageEl.textContent = message;
-        messageEl.className = "error";
+      function showAppButton(url) {
         spinnerEl.style.display = "none";
-        statusEl.style.display = "block";
-        statusEl.textContent = "If you're having trouble, try opening the link in the InstantStatus app directly.";
-        statusEl.className = "status-message error";
+        if (!isPhone) return; // The app isn't on this device
+        buttonEl.href = url;
         buttonEl.style.display = "inline-block";
       }
 
-      // Function to show success state
+      function showError(message, hint, appUrl) {
+        titleEl.textContent = "Unable to Verify";
+        messageEl.textContent = message;
+        messageEl.className = "error";
+        statusEl.style.display = "block";
+        statusEl.textContent = hint;
+        statusEl.className = "status-message";
+        showAppButton(appUrl);
+      }
+
       function showSuccess() {
         titleEl.textContent = "Email Verified!";
-        messageEl.textContent = "Your email has been successfully verified. Redirecting to app...";
+        messageEl.textContent = isPhone
+          ? "Your email has been verified. Return to the app to continue."
+          : "Your email has been verified. Open Instant Status on your phone to continue.";
         messageEl.className = "success";
-        spinnerEl.style.display = "none";
-        statusEl.style.display = "block";
-        statusEl.textContent = "Opening InstantStatus app...";
-        statusEl.className = "status-message success";
+        showAppButton(APP_URL);
       }
 
-      // Function to redirect to app
-      function redirectToApp() {
-        // Redirect to universal link (iOS/Android will intercept if app is installed)
-        setTimeout(function() {
-          window.location.href = universalLink;
-          
-          // If we're still here after 2 seconds, show the button
-          setTimeout(function() {
-            if (document.hasFocus()) {
-              messageEl.textContent = "If the app didn't open automatically, click the button below to continue.";
-              spinnerEl.style.display = "none";
-              buttonEl.style.display = "inline-block";
-            }
-          }, 2000);
-        }, 500);
-      }
-
-      // Handle verification
-      window.onload = async function () {
-        // Check if mode is correct
+      async function verify() {
         if (mode && mode !== "verifyEmail") {
-          showError("Invalid verification link. Please check your email and try again.");
+          showError(
+            "This is not an email verification link.",
+            "Check your email and try again.",
+            APP_URL,
+          );
           return;
         }
 
-        // If we have oobCode, apply it client-side to bypass Firebase's intermediate page
-        if (mode === "verifyEmail" && oobCode) {
-          try {
-            titleEl.textContent = "Verifying Email...";
-            messageEl.textContent = "Please wait while we verify your email address...";
-            
-            // Apply the action code client-side
-            await applyActionCode(auth, oobCode);
-            
-            showSuccess();
-            
-            // Redirect to app immediately
-            redirectToApp();
-          } catch (error) {
-            showError(error.message || "Failed to verify email. Please try again.");
-            buttonEl.style.display = "inline-block";
-          }
-        } else if (mode === "verifyEmail" && !oobCode) {
-          // Firebase already processed the code - just redirect to app
-          showSuccess();
-          redirectToApp();
-        } else {
-          // No mode or oobCode - might be a direct link
-          universalLink = "https://instantstatus.app/verify?mode=verifyEmail";
-          redirectToApp();
+        if (!oobCode) {
+          // Firebase's own page already used the code, or someone opened /verify directly
+          titleEl.textContent = "Continue in the App";
+          messageEl.textContent = "Open Instant Status to finish verifying your email.";
+          showAppButton(APP_URL);
+          return;
         }
-      };
+
+        try {
+          await applyCode(oobCode);
+          showSuccess();
+        } catch (error) {
+          const isUsedOrExpired =
+            error.code === "auth/invalid-action-code" ||
+            error.code === "auth/expired-action-code";
+          if (isUsedOrExpired) {
+            showError(
+              "This link has expired or was already used.",
+              "If you already verified your email, just open the app. Otherwise, request a new email there.",
+              APP_URL,
+            );
+          } else {
+            // The code may still be good, so let the app try it
+            showError(
+              "Something went wrong. Check your connection and reload this page.",
+              "You can also finish verifying in the app.",
+              `${APP_URL}&oobCode=${encodeURIComponent(oobCode)}`,
+            );
+          }
+        }
+      }
+
+      verify();
     </script>
   </body>
 </html>
