@@ -18,9 +18,13 @@ export class DeviceTokenService {
       });
 
       // Store the device token ID for later deletion
-      // This will overwrite any previous ID (handles token refresh case)
       if (response.data?.id) {
+        const previousId = await AsyncStorage.getItem(DEVICE_TOKEN_ID_KEY);
         await AsyncStorage.setItem(DEVICE_TOKEN_ID_KEY, response.data.id);
+        // Token refreshed: drop the old one, or this phone could get every alert twice.
+        if (previousId && previousId !== response.data.id) {
+          await this.deleteToken(previousId).catch(() => {});
+        }
       }
     } catch (error: any) {
       Sentry.captureException(error, {

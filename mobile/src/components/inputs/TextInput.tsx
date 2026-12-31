@@ -74,6 +74,7 @@ export const TextInput: React.FC<TextInputProps> = ({
           styles.textInput,
           { fontSize: fs(16), color: textColor },
           isPassword && styles.textInputWithToggle,
+          props.multiline && styles.textInputMultiline,
         ]}
         placeholderTextColor={placeholderTextColor}
         selectionColor={colors.interaction.primary}
@@ -123,5 +124,9 @@ const styles = StyleSheet.create({
   },
   textInputWithToggle: {
     flex: 1,
+  },
+  // Fill the whole box, so a tap below the first line works too
+  textInputMultiline: {
+    flexGrow: 1,
   },
 });

@@ -145,6 +145,27 @@ target 'InstantStatus' do
       config.build_settings['OTHER_CPLUSPLUSFLAGS'] ||= ['$(OTHER_CFLAGS)']
       config.build_settings['OTHER_CPLUSPLUSFLAGS'] << '-DFOLLY_CFG_NO_COROUTINES=1'
     end
+    # RevenueCat 5.65 + Xcode 27: Swift now synthesizes an init that clashes with the public one.
+    # Any init inside the struct body stops that. It is never called.
+    paywall_color = File.join(installer.sandbox.root.to_s, 'RevenueCat', 'Sources', 'Paywalls', 'PaywallColor.swift')
+    source = File.read(paywall_color)
+    unless source.include?('unusedXcode27')
+      line = "    fileprivate var _underlyingColor: (any Sendable)?\n"
+      raise 'PaywallColor.swift changed, check the Xcode 27 patch' unless source.include?(line)
+      File.chmod(0644, paywall_color)
+      File.write(paywall_color, source.sub(line, line + "\n    private init(unusedXcode27 hex: String) {\n        self.stringRepresentation = hex\n        self._underlyingColor = nil\n    }\n"))
+    end
+
+    # Xcode 27 rejects libraries that target iOS versions below 15.0
+    min_ios = Gem::Version.new(podfile_properties['ios.deploymentTarget'] || '15.1')
+    installer.pods_project.targets.each do |t|
+      t.build_configurations.each do |c|
+        target = c.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+        if target && Gem::Version.new(target) < min_ios
+          c.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = min_ios.to_s
+        end
+      end
+    end
 end
 end
 

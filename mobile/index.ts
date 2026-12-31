@@ -14,12 +14,25 @@ import {
 import { widgetTaskHandler } from "./android-widget/widget-task-handler";
 import { WidgetConfigurationScreen } from "./android-widget/WidgetConfigurationScreen";
 
-import notifee from "@notifee/react-native";
+import notifee, { AndroidImportance } from "@notifee/react-native";
 import App from "./App";
 
 // Notifee requires a background event handler to be registered even if
 // Firebase Messaging handles all background pushes.  No-op silences the warning.
 notifee.onBackgroundEvent(async () => {});
+
+// The backend sends to channelId "default". Android ignores unknown channels and falls
+// back to a low-visibility "Miscellaneous" one, so create it before any push arrives.
+if (Platform.OS === "android") {
+  notifee
+    .createChannel({
+      id: "default",
+      name: "Friend updates",
+      importance: AndroidImportance.HIGH,
+      sound: "default",
+    })
+    .catch((error) => Sentry.captureException(error));
+}
 
 /**
  * BACKGROUND MESSAGE HANDLER
@@ -58,6 +71,7 @@ setBackgroundMessageHandler(getMessaging(), async (remoteMessage) => {
     } else if (type === "friend_removed" && data?.peer_user_id) {
       await widgetStorageService.removeFriendFromWidget(
         String(data.peer_user_id),
+        data.timestamp,
       );
       const synced = await syncWidgetFriendsFromApiInBackground();
       if (!synced) {

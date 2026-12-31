@@ -326,7 +326,8 @@ export default function ManageStatusScreen() {
             paddingHorizontal: horizontalPadding,
           },
         ]}
-        keyboardShouldPersistTaps="always"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         {/* Global Error Banner */}
         {globalError ? (
@@ -424,7 +425,8 @@ export default function ManageStatusScreen() {
             <ScrollView
               ref={createModalScrollRef}
               style={styles.modalBody}
-              keyboardShouldPersistTaps="always"
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
             >
               {/* Global Error Banner */}
               {globalError ? (
@@ -555,7 +557,8 @@ export default function ManageStatusScreen() {
             <ScrollView
               ref={editModalScrollRef}
               style={styles.modalBody}
-              keyboardShouldPersistTaps="always"
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
             >
               {/* Global Error Banner */}
               {globalError ? (

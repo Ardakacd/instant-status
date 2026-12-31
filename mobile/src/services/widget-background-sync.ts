@@ -48,7 +48,7 @@ export async function syncWidgetFriendsFromApiInBackground(): Promise<boolean> {
 
   for (let attempt = 0; attempt < SYNC_MAX_ATTEMPTS; attempt++) {
     try {
-      const statuses = await statusService.getFriendsStatus();
+      const statuses = await statusService.getFriendsStatus({ fresh: true });
       await widgetStorageService.saveAllFriendStatuses(statuses);
       return true;
     } catch (e) {

@@ -6,6 +6,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Share,
+  Platform,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { Ionicons } from "@expo/vector-icons";
@@ -164,8 +165,13 @@ export default function ConnectScreen({ navigation, route }: Props) {
       return;
     }
     try {
-      const shareMessage = `${shareableLink}\n\nConnect with me on Instant Status!`;
-      await Share.share({ message: shareMessage });
+      // On iOS, passing `url` lets the share sheet fetch the page's link preview (title + icon).
+      // Android ignores `url`, so the link has to stay in the message there.
+      await Share.share(
+        Platform.OS === "ios"
+          ? { message: "Connect with me on Instant Status!", url: shareableLink }
+          : { message: `${shareableLink}\n\nConnect with me on Instant Status!` },
+      );
     } catch {
       toast.show({ type: "error", text1: "Failed to share link. Please try again." });
     }
@@ -252,7 +258,8 @@ export default function ConnectScreen({ navigation, route }: Props) {
           },
         ]}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="always"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         {/* Header */}
         <View style={styles.header}>

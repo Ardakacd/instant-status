@@ -152,7 +152,8 @@ export default function HomeScreen() {
   // Refresh friends when a push notification arrives while app is in foreground
   useEffect(() => {
     return subscribeFriendStatusUpdated(() => {
-      loadFriendsStatus().catch(() => {});
+      loadFriendsStatus({ fresh: true }).catch(() => {});
+      loadConnections(); // A new friend's sheet needs their connection for remove, hide and report
     });
   }, []);
 
@@ -195,6 +196,7 @@ export default function HomeScreen() {
       if (appStateRef.current.match(/inactive|background/) && nextState === "active") {
         loadFriendsStatus().catch(() => {});
         loadCurrentStatus().catch(() => {});
+        loadConnections();
       }
       appStateRef.current = nextState;
     });
@@ -341,7 +343,7 @@ export default function HomeScreen() {
         selectedFriend.user_id,
         newShowsStatus,
       );
-      await Promise.all([loadConnections(), loadFriendsStatus()]);
+      await Promise.all([loadConnections(), loadFriendsStatus({ fresh: true })]);
     } catch (error: any) {
       toast.show({ type: "error", text1: "Failed to update. Try again." });
     } finally {
@@ -364,7 +366,7 @@ export default function HomeScreen() {
           try {
             await connectionsService.deleteConnection(selectedFriend.user_id);
             closeFriendModal();
-            await Promise.all([loadFriendsStatus(), loadConnections()]);
+            await Promise.all([loadFriendsStatus({ fresh: true }), loadConnections()]);
             toast.show({ type: "success", text1: `${name} removed.` });
           } catch (error: any) {
             toast.show({
@@ -377,8 +379,13 @@ export default function HomeScreen() {
     ]);
   };
 
-  const loadFriendsStatus = async () => {
-    const statuses = await statusService.getFriendsStatus();
+  const friendsRequestRef = useRef({ last: 0, shown: 0 });
+  const loadFriendsStatus = async (options?: { fresh?: boolean }) => {
+    const request = ++friendsRequestRef.current.last;
+    const statuses = await statusService.getFriendsStatus(options);
+    // A newer request already answered: this older reply could bring back a removed friend
+    if (request < friendsRequestRef.current.shown) return;
+    friendsRequestRef.current.shown = request;
     setFriendsStatus(statuses);
     // Best-effort — widget storage failure should not surface as a "failed to load friends" error
     widgetStorageService.saveAllFriendStatuses(statuses).catch(() => {});
@@ -864,9 +871,9 @@ export default function HomeScreen() {
         animationType="slide"
         onRequestClose={closeFriendModal}
       >
-        <TouchableWithoutFeedback onPress={closeFriendModal}>
+        <TouchableWithoutFeedback accessible={false} onPress={closeFriendModal}>
           <View style={styles.friendModalOverlay}>
-            <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
+            <TouchableWithoutFeedback accessible={false} onPress={(e) => e.stopPropagation()}>
               <View
                 style={[
                   styles.friendModalContent,

@@ -369,19 +369,24 @@ export class AuthService {
    */
   async verifyEmail(oobCode: string): Promise<void> {
     try {
-      await applyActionCode(auth, oobCode);
-
-      // Reload user to get updated emailVerified status, then force-refresh the
-      // ID token so the email_verified: true claim is reflected in the JWT.
-      // Without forceRefresh the cached token (valid for up to 1 hour) would
-      // still carry email_verified: false and the backend sync would reject the user.
-      const currentUser = auth.currentUser;
-      if (currentUser) {
-        await currentUser.reload();
-        await currentUser.getIdToken(true);
-      }
+      await this.retryOnConnectionDrop(() => applyActionCode(auth, oobCode));
+      await this.reloadUser();
     } catch (error: any) {
-      if (error.code === "auth/expired-action-code") {
+      // A code works once. If the web page (or an attempt whose response got lost) already
+      // used it, the email is verified and there is nothing left to do.
+      const isUsedOrExpired =
+        error.code === "auth/invalid-action-code" ||
+        error.code === "auth/expired-action-code";
+      if (isUsedOrExpired) {
+        await this.reloadUser().catch(() => {});
+        if (this.isEmailVerified()) return;
+      }
+
+      if (error.code === "auth/network-request-failed") {
+        throw new Error(
+          "Connection problem. Check your internet and tap the link again.",
+        );
+      } else if (error.code === "auth/expired-action-code") {
         throw new Error(
           "Verification link has expired. Please request a new one.",
         );
@@ -393,11 +398,34 @@ export class AuthService {
     }
   }
 
+  /** Requests often fail in the first moments after a link brings the app to the front. */
+  private async retryOnConnectionDrop<T>(request: () => Promise<T>): Promise<T> {
+    const retryDelaysMs = [1000, 2000];
+    for (let attempt = 0; ; attempt++) {
+      const startedAt = Date.now();
+      try {
+        return await request();
+      } catch (error: any) {
+        // Firebase reports its 60s timeout with the same code. Don't make the user wait again.
+        const canRetry =
+          error.code === "auth/network-request-failed" &&
+          Date.now() - startedAt < 10_000 &&
+          attempt < retryDelaysMs.length;
+        if (!canRetry) throw error;
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+      }
+    }
+  }
+
+  /**
+   * Fetch the latest emailVerified. reload() keeps the cached ID token (valid for up to 1 hour),
+   * so once verified, refresh it too or it would still say email_verified: false.
+   */
   async reloadUser(): Promise<void> {
     const currentUser = auth.currentUser;
-    if (currentUser) {
-      await currentUser.reload();
-    }
+    if (!currentUser) return;
+    await currentUser.reload();
+    if (currentUser.emailVerified) await currentUser.getIdToken(true);
   }
 
   async resetPassword(email: string): Promise<void> {
@@ -420,8 +448,15 @@ export class AuthService {
    */
   async verifyResetCode(oobCode: string): Promise<void> {
     try {
-      await verifyPasswordResetCode(auth, oobCode);
+      await this.retryOnConnectionDrop(() =>
+        verifyPasswordResetCode(auth, oobCode),
+      );
     } catch (error: any) {
+      if (error.code === "auth/network-request-failed") {
+        throw new Error(
+          "Connection problem. Check your internet and tap the link again.",
+        );
+      }
       if (error.code === "auth/expired-action-code") {
         throw new Error("Password reset link has expired. Please request a new one.");
       }

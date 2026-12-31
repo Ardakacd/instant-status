@@ -93,8 +93,20 @@ class NotificationService: UNNotificationServiceExtension {
 
         // Merge into list (replace existing or append)
         if let idx = friends.firstIndex(where: { ($0["id"] as? String) == userId }) {
+            // Pushes can arrive late or out of order — never overwrite newer data.
+            if let incoming = Self.parseDate(timestamp),
+               let stored = Self.parseDate(Self.stringValue(friends[idx]["updatedAt"])),
+               incoming < stored {
+                return
+            }
             friends[idx] = updatedItem
         } else {
+            // A push sent before the friendship ended must not bring the friend back.
+            if let incoming = Self.parseDate(timestamp),
+               let removed = Self.parseDate(removedAt(userId, in: defaults)),
+               incoming < removed {
+                return
+            }
             friends.append(updatedItem)
         }
 
@@ -113,6 +125,16 @@ class NotificationService: UNNotificationServiceExtension {
             return n.stringValue
         }
         return nil
+    }
+
+    /// Parse ISO 8601 with or without fractional seconds (JS `toISOString()` includes them).
+    private static func parseDate(_ string: String?) -> Date? {
+        guard let string = string else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: string) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: string)
     }
 
     private func handleFriendRemoved(peerId: String) {
@@ -146,6 +168,15 @@ class NotificationService: UNNotificationServiceExtension {
             return arr
         }
         return []
+    }
+
+    /// When the app recorded this friend as removed (JSON map written by the RN side), if it did.
+    private func removedAt(_ userId: String, in defaults: UserDefaults) -> String? {
+        guard let json = defaults.string(forKey: WidgetStorageKeys.removedFriends),
+              let data = json.data(using: .utf8),
+              let map = try? JSONSerialization.jsonObject(with: data) as? [String: String]
+        else { return nil }
+        return map[userId]
     }
 
     /// Write the JSON array back as a plain string (matching the RN `setString` format)

@@ -37,6 +37,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [noInternet, setNoInternet] = useState(false);
   const refreshUserRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const startSyncRef = useRef<
+    (options?: { throwErrors?: boolean }) => Promise<void>
+  >(() => Promise.resolve());
   // Firebase JS SDK can fire onAuthStateChanged twice during signup; without
   // dedup, parallel /auth/sync calls trigger parallel verification-email sends
   // and burn Firebase's per-email quota.
@@ -47,8 +50,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
    * Replaces the old verify + getMe + checkEmailVerification triple-call race.
    */
   async function refreshUser() {
-    if (inFlightSyncRef.current) return inFlightSyncRef.current;
-    const promise = doRefreshUser();
+    if (inFlightSyncRef.current) {
+      // Whoever started it reports a failure
+      return inFlightSyncRef.current.catch(() => {});
+    }
+    return startSync();
+  }
+
+  async function startSync(options?: { throwErrors?: boolean }) {
+    const promise = doRefreshUser(options);
     inFlightSyncRef.current = promise;
     try {
       await promise;
@@ -57,7 +67,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  async function doRefreshUser() {
+  /**
+   * @param options.throwErrors Let the caller report a failure instead of switching to the
+   * No Internet screen or setting authError.
+   */
+  async function doRefreshUser(options?: { throwErrors?: boolean }) {
     if (getLoggingOut()) return;
     const firebaseUser = auth.currentUser;
     if (!firebaseUser) return;
@@ -112,6 +126,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      // Let pushes and syncs write widget data again, before setUser mounts screens that do.
+      await widgetStorageService.clearLoggedOutFlag();
       setUser(result.user);
       setOnboarding(result.onboarding);
       const verified = result.emailVerified;
@@ -123,14 +139,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       Sentry.setUser({ id: result.user.firebase_uid });
       await AsyncStorage.setItem("firebase_uid", result.user.firebase_uid);
-      // Let the iOS NSE accept pushes again before HomeScreen runs saveAllFriendStatuses.
-      widgetStorageService.clearLoggedOutFlag();
     } catch (error: any) {
       if (error?.isSessionDead) {
         setNoInternet(false);
         await authService.logout();
         return;
       }
+
+      if (options?.throwErrors) throw error;
 
       if (error?.isNetworkError) {
         setNoInternet(true);
@@ -147,10 +163,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   refreshUserRef.current = refreshUser;
+  startSyncRef.current = startSync;
 
-  /** Re-sync to get fresh emailVerified; same as refreshUser. */
+  /**
+   * Re-sync to get fresh emailVerified. Doesn't join a sync that is already running: it may have
+   * read the state from before the email was verified. Throws on failure, because the No Internet
+   * screen would unmount EmailVerificationScreen and lose the link it is handling.
+   */
   const checkEmailVerification = useCallback(async () => {
-    await refreshUserRef.current();
+    while (inFlightSyncRef.current) {
+      await inFlightSyncRef.current.catch(() => {});
+    }
+    await startSyncRef.current({ throwErrors: true });
   }, []);
 
   // Register session-dead handler: interceptor broadcasts instead of calling authService (breaks circular dep)

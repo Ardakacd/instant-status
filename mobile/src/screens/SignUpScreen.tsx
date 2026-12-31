@@ -139,7 +139,9 @@ export default function SignUpScreen({ navigation }: Props) {
             paddingTop: isShortScreen ? Spacing.lg : Spacing.xxl,
           },
         ]}
-        keyboardShouldPersistTaps="always"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
         bounces={true}
       >

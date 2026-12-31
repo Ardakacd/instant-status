@@ -130,9 +130,9 @@ export default function ReportSheet({
       animationType="slide"
       onRequestClose={handleClose}
     >
-      <TouchableWithoutFeedback onPress={handleClose}>
+      <TouchableWithoutFeedback accessible={false} onPress={handleClose}>
         <View style={styles.overlay}>
-          <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
+          <TouchableWithoutFeedback accessible={false} onPress={(e) => e.stopPropagation()}>
             <View
               style={[
                 styles.sheet,
@@ -176,7 +176,8 @@ export default function ReportSheet({
                 style={styles.scrollView}
                 contentContainerStyle={styles.scrollContent}
                 showsVerticalScrollIndicator={false}
-                keyboardShouldPersistTaps="always"
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
               >
                 {/* Reason section */}
                 <Text style={[styles.sectionLabel, { color: colors.text.secondary }]}>

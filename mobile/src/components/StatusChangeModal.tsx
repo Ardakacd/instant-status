@@ -184,9 +184,9 @@ export default function StatusChangeModal({
         animationType="slide"
         onRequestClose={handleClose}
       >
-        <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
+        <TouchableWithoutFeedback accessible={false} onPress={Keyboard.dismiss}>
           <View style={styles.overlay}>
-            <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
+            <TouchableWithoutFeedback accessible={false} onPress={(e) => e.stopPropagation()}>
               <View
                 style={[
                   styles.modalContainer,
@@ -233,7 +233,8 @@ export default function StatusChangeModal({
                   style={styles.scrollContent}
                   contentContainerStyle={styles.content}
                   showsVerticalScrollIndicator={false}
-                  keyboardShouldPersistTaps="always"
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="on-drag"
                 >
                   <Section spacing="lg">
                     {/* Note Input */}

@@ -7,4 +7,5 @@ enum WidgetStorageKeys {
     static let widgetData: String = "widget_status_data"
     static let isPremium: String = "is_premium"
     static let loggedOut: String = "widget_logged_out"
+    static let removedFriends: String = "widget_removed_friends"
 }

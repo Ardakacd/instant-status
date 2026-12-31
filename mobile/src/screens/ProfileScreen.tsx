@@ -396,7 +396,8 @@ export default function ProfileScreen() {
           },
         ]}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="always"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         {/* Profile Header */}
         <View style={styles.header}>
@@ -718,7 +719,7 @@ export default function ProfileScreen() {
               style={styles.modalBody}
               contentContainerStyle={styles.modalBodyContent}
               showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="always"
+              keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
             >
               {!!changePasswordError && (

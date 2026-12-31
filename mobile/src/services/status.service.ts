@@ -23,17 +23,23 @@ export class StatusService {
     return response.data;
   }
 
-  async getFriendsStatus(): Promise<Status[]> {
-    if (this.friendsStatusInFlight) {
+  /**
+   * @param options.fresh Don't join a request that is already running. Use when something just
+   * changed (push, removal, visibility): the running one may have read the old data.
+   */
+  async getFriendsStatus(options?: { fresh?: boolean }): Promise<Status[]> {
+    if (this.friendsStatusInFlight && !options?.fresh) {
       return this.friendsStatusInFlight;
     }
-    this.friendsStatusInFlight = api
+    const request: Promise<Status[]> = api
       .get("/status/friends")
       .then((response) => response.data)
       .finally(() => {
-        this.friendsStatusInFlight = null;
+        // A newer request may have replaced this one.
+        if (this.friendsStatusInFlight === request) this.friendsStatusInFlight = null;
       });
-    return this.friendsStatusInFlight;
+    this.friendsStatusInFlight = request;
+    return request;
   }
 }
 

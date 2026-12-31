@@ -148,12 +148,31 @@ async function renderCurrentWidget(props: WidgetTaskHandlerProps) {
   props.renderWidget(representation);
 }
 
+/**
+ * Fetch current statuses; on success this saves them and redraws every widget.
+ * On failure the widget keeps showing the stored data already drawn.
+ */
+async function syncFromApi() {
+  // Signed out: skip, or every periodic update would fail with a 401.
+  if (!(await AsyncStorage.getItem("firebase_uid"))) return;
+  // Loaded lazily: the sync service imports this file through widget-storage.
+  const { syncWidgetFriendsFromApiInBackground } = await import(
+    "../src/services/widget-background-sync"
+  );
+  await syncWidgetFriendsFromApiInBackground();
+}
+
 export async function widgetTaskHandler(props: WidgetTaskHandlerProps) {
   switch (props.widgetAction) {
     case "WIDGET_ADDED":
-    case "WIDGET_UPDATE":
     case "WIDGET_RESIZED":
       await renderCurrentWidget(props);
+      break;
+
+    // Every 30 minutes, and when a friend's status expires (WidgetExpiryWorker).
+    case "WIDGET_UPDATE":
+      await renderCurrentWidget(props);
+      await syncFromApi();
       break;
 
     case "WIDGET_DELETED": {
@@ -171,6 +190,7 @@ export async function widgetTaskHandler(props: WidgetTaskHandlerProps) {
     case "WIDGET_CLICK":
       if (props.clickAction === "REFRESH_WIDGET") {
         await renderCurrentWidget(props);
+        await syncFromApi();
       }
       // For "OPEN_APP" clickAction, the library handles opening the app automatically.
       break;

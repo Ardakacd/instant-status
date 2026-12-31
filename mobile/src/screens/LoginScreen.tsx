@@ -7,6 +7,7 @@ import {
   Modal,
   Platform,
   ScrollView,
+  Keyboard,
   KeyboardAvoidingView,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -156,8 +157,10 @@ export default function LoginScreen({ navigation }: Props) {
       setResetEmail("");
       setResetEmailError("");
       toast.show({
-        type: "success",
-        text1: "Please check your email for instructions to reset your password.",
+        type: "info",
+        text1: "If this email has a password, we've sent a reset link.",
+        text2: "If you signed up with Google or Apple, use that button to sign in.",
+        visibilityTime: 8000,
       });
     } catch (error: any) {
       setResetEmailError(
@@ -178,7 +181,9 @@ export default function LoginScreen({ navigation }: Props) {
             paddingTop: isShortScreen ? Spacing.lg : Spacing.xxl,
           },
         ]}
-        keyboardShouldPersistTaps="always"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
         bounces={true}
       >
@@ -310,6 +315,9 @@ export default function LoginScreen({ navigation }: Props) {
         <KeyboardAvoidingView
           behavior={Platform.OS === "ios" ? "padding" : "height"}
           style={styles.modalOverlay}
+          // Taps that no button or input handles close the keyboard
+          onStartShouldSetResponder={() => true}
+          onResponderRelease={Keyboard.dismiss}
         >
           <View style={[styles.modalContent, { paddingBottom: SAFE_AREA_BOTTOM + insets.bottom, backgroundColor: colors.canvas.background }]}>
             <View style={styles.modalHeader}>

@@ -32,22 +32,17 @@ export default function EmailVerificationScreen({ route }: Props) {
   const [verifying, setVerifying] = useState(false);
   const [notVerifiedYet, setNotVerifiedYet] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
-  const [hasHandledVerification, setHasHandledVerification] = useState(false);
 
   // Clear the auth error on mount — this screen already explains what to do
   useEffect(() => {
     clearAuthError();
   }, []);
 
-  // Handle email verification link (oobCode from universal link via route.params)
+  // Handle email verification link (oobCode from universal link via route.params).
+  // Every opened link sets new params, so a resent link, or the same one again, gets its own try.
   useEffect(() => {
-    if (hasHandledVerification) return;
-
     const { oobCode, mode } = route.params || {};
     if (mode !== "verifyEmail") return;
-
-    // Set guard synchronously so a re-mount before async work completes cannot double-fire
-    setHasHandledVerification(true);
 
     if (oobCode) {
       handleVerifyEmail(oobCode);
@@ -75,10 +70,13 @@ export default function EmailVerificationScreen({ route }: Props) {
   };
 
   const handleVerifyEmail = async (oobCode: string) => {
+    setNotVerifiedYet(false);
     setVerifying(true);
     try {
       await authService.verifyEmail(oobCode);
       await checkEmailVerification();
+      // Still here: the link belonged to another account
+      setNotVerifiedYet(true);
     } catch (error: any) {
       toast.show({
         type: "error",
@@ -93,7 +91,10 @@ export default function EmailVerificationScreen({ route }: Props) {
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState === "active" && auth.currentUser) {
-        checkEmailVerification();
+        authService
+          .reloadUser()
+          .then(checkEmailVerification)
+          .catch(() => {}); // Best-effort; the button reports errors
       }
     });
     return () => subscription.remove();

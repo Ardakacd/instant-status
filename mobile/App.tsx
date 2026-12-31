@@ -552,6 +552,7 @@ function AppNavigator() {
         ) {
           await widgetStorageService.removeFriendFromWidget(
             msg.data.peer_user_id,
+            msg.data.timestamp,
           );
         } else if (msg.data?.type === "widget_resync_friends" && isMounted) {
           const synced = await syncWidgetFriendsFromApiInBackground();

@@ -28,10 +28,13 @@ const premiumMatch = src.match(
 const loggedOutMatch = src.match(
   /export const WIDGET_LOGGED_OUT_KEY\s*=\s*["']([^"']+)["']/,
 );
+const removedFriendsMatch = src.match(
+  /export const WIDGET_REMOVED_FRIENDS_KEY\s*=\s*["']([^"']+)["']/,
+);
 
-if (!dataMatch || !premiumMatch || !loggedOutMatch) {
+if (!dataMatch || !premiumMatch || !loggedOutMatch || !removedFriendsMatch) {
   console.error(
-    "Could not parse WIDGET_DATA_KEY / IS_PREMIUM_KEY / WIDGET_LOGGED_OUT_KEY from widget-shared.ts",
+    "Could not parse WIDGET_DATA_KEY / IS_PREMIUM_KEY / WIDGET_LOGGED_OUT_KEY / WIDGET_REMOVED_FRIENDS_KEY from widget-shared.ts",
   );
   process.exit(1);
 }
@@ -39,6 +42,7 @@ if (!dataMatch || !premiumMatch || !loggedOutMatch) {
 const widgetDataKey = dataMatch[1];
 const isPremiumKey = premiumMatch[1];
 const loggedOutKey = loggedOutMatch[1];
+const removedFriendsKey = removedFriendsMatch[1];
 
 // Escape for Swift string literal (only " and \ matter)
 function swiftString(s) {
@@ -54,6 +58,7 @@ enum WidgetStorageKeys {
     static let widgetData: String = "${swiftString(widgetDataKey)}"
     static let isPremium: String = "${swiftString(isPremiumKey)}"
     static let loggedOut: String = "${swiftString(loggedOutKey)}"
+    static let removedFriends: String = "${swiftString(removedFriendsKey)}"
 }
 `;
 

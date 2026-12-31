@@ -61,6 +61,21 @@ async function waitForAuthReady(): Promise<void> {
 
 let refreshPromise: Promise<string | null> | null = null;
 
+/**
+ * Being offline while refreshing the token says nothing about the session. Surface it as a
+ * network error: returning null would look like a dead session and sign the user out.
+ */
+function rethrowIfNetworkError(error: any): null {
+  if (error?.code === "auth/network-request-failed") {
+    const networkError = new Error(
+      "Network error. Please check your internet connection.",
+    ) as Error & ApiError;
+    networkError.isNetworkError = true;
+    throw networkError;
+  }
+  return null; // Corrupted/revoked/deleted
+}
+
 export async function getFreshToken(forceRefresh = false) {
   await waitForAuthReady();
 
@@ -74,7 +89,7 @@ export async function getFreshToken(forceRefresh = false) {
   if (forceRefresh) {
     refreshPromise = auth.currentUser
       .getIdToken(true)
-      .catch(() => null) // Corrupted/revoked/deleted → null, no crash
+      .catch(rethrowIfNetworkError)
       .finally(() => {
         refreshPromise = null;
       });
@@ -83,8 +98,8 @@ export async function getFreshToken(forceRefresh = false) {
 
   try {
     return await auth.currentUser.getIdToken(false);
-  } catch {
-    return null;
+  } catch (error) {
+    return rethrowIfNetworkError(error);
   }
 }
 

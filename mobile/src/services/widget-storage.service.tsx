@@ -6,7 +6,7 @@ import { requestWidgetUpdate } from "react-native-android-widget";
 import { renderInstantStatusWidgetForInfo } from "../../android-widget/widget-task-handler";
 import Sentry from "../../sentry";
 import { WidgetExpiryScheduler } from "../native/WidgetExpiryScheduler";
-import { IS_PREMIUM_KEY, WIDGET_DATA_KEY, WIDGET_LOGGED_OUT_KEY, WIDGET_CONFIG_KEY_PREFIX, WIDGET_CONFIG_BACKGROUND_PREFIX } from "../../android-widget/widget-shared";
+import { IS_PREMIUM_KEY, WIDGET_DATA_KEY, WIDGET_LOGGED_OUT_KEY, WIDGET_REMOVED_FRIENDS_KEY, WIDGET_CONFIG_KEY_PREFIX, WIDGET_CONFIG_BACKGROUND_PREFIX } from "../../android-widget/widget-shared";
 import type { FriendStatusWidgetItem } from "../../android-widget/InstantStatusWidget";
 
 /** Must match App Group in Apple Developer, app entitlements, and AppGroup.generated.swift (prebuild). */
@@ -18,6 +18,14 @@ if (!APP_GROUP_ID) {
     "[WidgetStorageService] EXPO_PUBLIC_IOS_APP_GROUP is not set. Widget data will not be shared with the iOS widget extension."
   );
 }
+
+/** True when a delta is older than the stored row. Unparseable dates never count as stale. */
+function isStaleUpdate(incoming: string, stored: string): boolean {
+  return Date.parse(incoming) < Date.parse(stored);
+}
+
+/** Pushes live at most 24h (backend TTL); keep removal markers a little longer. */
+const REMOVED_FRIEND_MARKER_MS = 48 * 60 * 60 * 1000;
 
 export class WidgetStorageService {
   private storage: ExtensionStorage | null = null;
@@ -36,13 +44,46 @@ export class WidgetStorageService {
   }
 
   /**
-   * Logout sets `widget_logged_out` so the iOS Notification Service Extension ignores stale pushes.
-   * That flag must be cleared as soon as the session is valid again — not only when HomeScreen
-   * saves friends — otherwise NSE exits early while the app is backgrounded and the widget never updates.
+   * Logout sets `widget_logged_out` so late pushes and in-flight syncs (and the iOS Notification
+   * Service Extension) can't write friend data for a signed-out user. Only a valid session may
+   * clear it, and it must do so before anything saves friends.
    */
-  clearLoggedOutFlag(): void {
+  async clearLoggedOutFlag(): Promise<void> {
     if (Platform.OS === "ios" && this.storage) {
       this.storage.remove(WIDGET_LOGGED_OUT_KEY);
+    } else if (Platform.OS === "android") {
+      await AsyncStorage.removeItem(WIDGET_LOGGED_OUT_KEY);
+    }
+  }
+
+  private async readString(key: string): Promise<string | null> {
+    return Platform.OS === "ios"
+      ? this.storage?.get(key) ?? null
+      : AsyncStorage.getItem(key);
+  }
+
+  private async isLoggedOut(): Promise<boolean> {
+    return (await this.readString(WIDGET_LOGGED_OUT_KEY)) === "true";
+  }
+
+  private async readRemovedFriends(): Promise<Record<string, string>> {
+    try {
+      return JSON.parse((await this.readString(WIDGET_REMOVED_FRIENDS_KEY)) || "{}");
+    } catch {
+      return {};
+    }
+  }
+
+  private async markFriendRemoved(userId: string, removedAt: string): Promise<void> {
+    const cutoff = Date.now() - REMOVED_FRIEND_MARKER_MS;
+    const recent = Object.entries(await this.readRemovedFriends()).filter(
+      ([, at]) => Date.parse(at) > cutoff,
+    );
+    const json = JSON.stringify({ ...Object.fromEntries(recent), [userId]: removedAt });
+    if (Platform.OS === "ios") {
+      this.storage?.set(WIDGET_REMOVED_FRIENDS_KEY, json);
+    } else {
+      await AsyncStorage.setItem(WIDGET_REMOVED_FRIENDS_KEY, json);
     }
   }
 
@@ -93,6 +134,7 @@ export class WidgetStorageService {
     options?: { deferWidgetRefresh?: boolean }
   ): Promise<void> {
     try {
+      if (await this.isLoggedOut()) return;
       let friendsData: FriendStatusWidgetItem[] = [];
 
       // 1. Fetch Data
@@ -138,6 +180,8 @@ export class WidgetStorageService {
       const friendIndex = friendsData.findIndex((f) => f.id === userId);
       if (friendIndex >= 0) {
         const existing = friendsData[friendIndex];
+        // Pushes can arrive late or out of order — never overwrite newer data.
+        if (isStaleUpdate(friendStatusItem.updatedAt, existing.updatedAt)) return;
         const hasChanged = existing.optionId !== friendStatusItem.optionId ||
                            existing.optionLabel !== friendStatusItem.optionLabel ||
                            existing.optionEmoji !== friendStatusItem.optionEmoji ||
@@ -150,6 +194,9 @@ export class WidgetStorageService {
         if (!hasChanged) return;
         friendsData[friendIndex] = friendStatusItem;
       } else {
+        // A push sent before the friendship ended must not bring the friend back.
+        const removedAt = (await this.readRemovedFriends())[userId];
+        if (removedAt && isStaleUpdate(friendStatusItem.updatedAt, removedAt)) return;
         friendsData.push(friendStatusItem);
       }
 
@@ -160,7 +207,6 @@ export class WidgetStorageService {
       // pass as the write, or the widget can stay on the old timeline (debouncing delayed
       // reload for up to 1.5s before). Android: same pass via requestWidgetUpdate + drawWidgetById.
       if (Platform.OS === "ios" && this.storage) {
-        this.clearLoggedOutFlag();
         this.storage.set(WIDGET_DATA_KEY, jsonString);
         if (!deferRefresh) {
           await this.reloadWidget();
@@ -180,12 +226,15 @@ export class WidgetStorageService {
   }
 
   /**
-   * Remove one friend from the widget snapshot (e.g. after unfriend push). No-op if not present.
+   * Remove one friend from the widget snapshot (e.g. after unfriend push).
+   * @param removedAt server time of the removal; older status pushes for this friend are ignored.
    */
-  async removeFriendFromWidget(peerUserId: string): Promise<void> {
+  async removeFriendFromWidget(peerUserId: string, removedAt?: string): Promise<void> {
     try {
       const id = String(peerUserId || "").trim();
       if (!id) return;
+      if (await this.isLoggedOut()) return;
+      await this.markFriendRemoved(id, removedAt || new Date().toISOString());
 
       let friendsData: FriendStatusWidgetItem[] = [];
 
@@ -221,7 +270,6 @@ export class WidgetStorageService {
       const jsonString = JSON.stringify(next);
 
       if (Platform.OS === "ios" && this.storage) {
-        this.clearLoggedOutFlag();
         this.storage.set(WIDGET_DATA_KEY, jsonString);
         await this.reloadWidget();
       } else if (Platform.OS === "android") {
@@ -236,6 +284,8 @@ export class WidgetStorageService {
 
   async saveAllFriendStatuses(statuses: Status[]): Promise<void> {
     try {
+      // A sync that was in flight during logout must not refill the widget.
+      if (await this.isLoggedOut()) return;
       const widgetData: FriendStatusWidgetItem[] = statuses.map((status) => ({
         id: status.user_id,
         firstName: status.first_name || "Unknown",
@@ -253,7 +303,6 @@ export class WidgetStorageService {
 
 
       if (Platform.OS === "ios" && this.storage) {
-        this.clearLoggedOutFlag();
         this.storage.set(WIDGET_DATA_KEY, jsonString);
         await this.reloadWidget();
       } else if (Platform.OS === "android") {
@@ -352,10 +401,13 @@ export class WidgetStorageService {
       if (Platform.OS === "ios" && this.storage) {
         this.storage.set(WIDGET_LOGGED_OUT_KEY, "true");
         this.storage.remove(WIDGET_DATA_KEY);
+        this.storage.remove(WIDGET_REMOVED_FRIENDS_KEY);
         this.storage.remove(IS_PREMIUM_KEY);
         ExtensionStorage.reloadWidget("InstantStatusWidget");
       } else if (Platform.OS === "android") {
+        await AsyncStorage.setItem(WIDGET_LOGGED_OUT_KEY, "true");
         await AsyncStorage.removeItem(WIDGET_DATA_KEY);
+        await AsyncStorage.removeItem(WIDGET_REMOVED_FRIENDS_KEY);
         await AsyncStorage.removeItem(IS_PREMIUM_KEY);
         // Clear per-widget-instance config keys (selected friends, background style)
         // to prevent stale friend IDs from leaking across sessions.

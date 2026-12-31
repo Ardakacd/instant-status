@@ -41,21 +41,28 @@ export default function ResetPasswordScreen({ route, navigation }: Props) {
     };
   }, []);
 
-  // Verify the oobCode on mount so the user gets an error immediately if
+  // Verify the oobCode whenever a link is opened (a newer one may arrive on this screen), so the user gets an error immediately if
   // the link has already been used or expired, rather than after typing a password.
   useEffect(() => {
     const { oobCode } = route.params || {};
+    setCodeError("");
     if (!oobCode) {
       setValidatingCode(false);
       return;
     }
+    let isCurrent = true;
+    setValidatingCode(true);
     authService.verifyResetCode(oobCode).then(() => {
-      setValidatingCode(false);
+      if (isCurrent) setValidatingCode(false);
     }).catch((err: any) => {
+      if (!isCurrent) return;
       setCodeError(err.message || "Invalid or expired reset link.");
       setValidatingCode(false);
     });
-  }, []);
+    return () => {
+      isCurrent = false;
+    };
+  }, [route.params]);
 
   const handlePasswordChange = (text: string) => {
     setPassword(text);
@@ -154,7 +161,9 @@ export default function ResetPasswordScreen({ route, navigation }: Props) {
 
         <ScrollView
           contentContainerStyle={scrollContentStyle}
-          keyboardShouldPersistTaps="always"
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
           showsVerticalScrollIndicator={false}
           bounces={true}
         >
@@ -169,7 +178,7 @@ export default function ResetPasswordScreen({ route, navigation }: Props) {
                 <Ionicons name="lock-closed-outline" size={isShortScreen ? fs(26) : fs(32)} color="#FFFFFF" />
               </View>
               <Text variant="primary" style={[styles.title, { fontSize: fs(28), lineHeight: fs(34) }]}>
-                Invalid Link
+                Can't Open Link
               </Text>
               <Text variant="secondary" style={styles.subtitle}>{subtitle}</Text>
             </View>
@@ -194,7 +203,9 @@ export default function ResetPasswordScreen({ route, navigation }: Props) {
 
       <ScrollView
         contentContainerStyle={scrollContentStyle}
-        keyboardShouldPersistTaps="always"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
         bounces={true}
       >

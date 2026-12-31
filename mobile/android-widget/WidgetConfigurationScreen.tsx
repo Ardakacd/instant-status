@@ -196,8 +196,14 @@ function WidgetConfigurationScreenContent({
     if (saving) return;
     setSaving(true);
     try {
-      const selectedIds = Array.from(selectedFriendIds);
-      await AsyncStorage.setItem(configKey, JSON.stringify(selectedIds));
+      // "Everyone" is stored as no selection, so friends added later show up too.
+      // Saving the current IDs would freeze the list (this also covers having no friends yet).
+      if (friends.every((f) => selectedFriendIds.has(f.id))) {
+        await AsyncStorage.removeItem(configKey);
+      } else {
+        const selectedIds = Array.from(selectedFriendIds);
+        await AsyncStorage.setItem(configKey, JSON.stringify(selectedIds));
+      }
       if (isPremium) {
         await AsyncStorage.setItem(bgConfigKey, backgroundStyle);
       } else {
@@ -262,10 +268,18 @@ function WidgetConfigurationScreenContent({
             { paddingBottom: 40 + insets.bottom },
           ]}
         >
-          <Text style={styles.emptyTitle}>No friends available</Text>
+          <Text style={styles.emptyTitle}>No friends yet</Text>
           <Text style={styles.emptySubtitle}>
-            Add some friends in the app first
+            You can add the widget now. Friends will appear once you connect in
+            the app.
           </Text>
+          <TouchableOpacity
+            style={styles.emptyAddButton}
+            onPress={handleSave}
+            disabled={saving}
+          >
+            <Text style={styles.saveButtonText}>Add widget</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.emptyCancelButton} onPress={handleCancel}>
             <Text style={styles.cancelButtonText}>Cancel</Text>
           </TouchableOpacity>
@@ -514,6 +528,14 @@ const styles = StyleSheet.create({
     borderRadius: Borders.radius.small,
     backgroundColor: "#F3F4F6",
     alignItems: "center",
+  },
+  emptyAddButton: {
+    paddingVertical: 14,
+    paddingHorizontal: 40,
+    borderRadius: Borders.radius.small,
+    backgroundColor: Colors.interaction.primary,
+    alignItems: "center",
+    marginBottom: Spacing.md,
   },
   emptyCancelButton: {
     paddingVertical: 14,
