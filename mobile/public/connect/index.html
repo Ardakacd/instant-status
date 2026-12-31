@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Connect Account | InstantStatus</title>
+    <title>Join me on Instant Status</title>
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Instant Status" />
     <meta property="og:title" content="Join me on Instant Status" />
@@ -22,136 +22,114 @@
     <link rel="manifest" href="/site.webmanifest" />
     <meta name="theme-color" content="#10B981" />
     <style>
+      * { box-sizing: border-box; }
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
           Helvetica, Arial, sans-serif;
         display: flex;
-        flex-direction: column;
         align-items: center;
         justify-content: center;
-        height: 100vh;
+        min-height: 100vh;
         margin: 0;
+        padding: 20px;
         background-color: #f5f5f7;
         color: #1d1d1f;
       }
       .container {
-        text-align: center;
-        padding: 20px;
-        max-width: 400px;
-      }
-      .logo {
-        font-size: 48px;
-        margin-bottom: 20px;
-      }
-      h1 {
-        font-size: 24px;
-        margin-bottom: 10px;
-      }
-      p {
-        font-size: 16px;
-        color: #86868b;
-        margin-bottom: 30px;
-        line-height: 1.5;
-      }
-      .button {
-        background-color: #0071e3;
-        color: white;
-        padding: 12px 24px;
-        border-radius: 8px;
-        text-decoration: none;
-        font-weight: 600;
-        display: inline-block;
-        transition: background-color 0.2s;
-      }
-      .button:hover {
-        background-color: #0077ed;
-      }
-      .download-section {
-        margin-top: 32px;
-        padding-top: 24px;
-        border-top: 1px solid #e5e5e7;
         width: 100%;
+        max-width: 420px;
+        padding: 32px 24px;
+        text-align: center;
+        background-color: #ffffff;
+        border-radius: 16px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
       }
-      .download-section p {
-        font-size: 14px;
-        color: #86868b;
-        margin-bottom: 16px;
+      .logo { width: 72px; height: 72px; border-radius: 16px; }
+      h1 { font-size: 24px; line-height: 1.25; margin: 16px 0 8px; }
+      p { font-size: 16px; line-height: 1.5; color: #6e6e73; margin: 0; }
+      ol { list-style: none; margin: 28px 0 0; padding: 0; text-align: left; }
+      li { display: flex; gap: 14px; padding: 16px 0; border-top: 1px solid #e5e5e7; }
+      .number {
+        flex: none;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background-color: #10b981;
+        color: #062e21;
+        font-weight: 700;
+        font-size: 15px;
+        line-height: 28px;
+        text-align: center;
       }
-      .store-buttons {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 12px;
+      .step { flex: 1; padding-top: 2px; }
+      .step strong { display: block; font-size: 17px; }
+      .step p { font-size: 15px; margin-top: 4px; }
+      .store { display: inline-block; margin-top: 12px; }
+      .store img { display: block; height: 44px; }
+      .button {
+        display: block;
+        margin-top: 12px;
+        padding: 14px 20px;
+        border-radius: 10px;
+        background-color: #10b981;
+        color: #062e21;
+        font-size: 16px;
+        font-weight: 600;
+        text-align: center;
+        text-decoration: none;
       }
-      .store-buttons a {
-        display: inline-block;
-      }
-      .store-buttons img {
-        height: 44px;
-      }
+      .note { font-size: 13px; margin-top: 12px; }
+      [hidden] { display: none; }
     </style>
   </head>
   <body>
-    <div class="container">
-      <div class="logo">📱</div>
-      <h1>Connecting...</h1>
-      <p>
-        We're opening the InstantStatus app to complete your connection. If
-        nothing happens, click the button below.
-      </p>
+    <main class="container">
+      <img class="logo" src="/apple-touch-icon.png" alt="" />
+      <h1 id="title">A friend invited you to Instant Status</h1>
+      <p id="intro">See each other's status right from your home screen.</p>
 
-      <a id="openAppButton" href="#" class="button">Open InstantStatus</a>
-
-      <div class="download-section">
-        <p>Don't have the app? Download it:</p>
-        <div class="store-buttons">
-          <a id="appStoreLink" href="https://apps.apple.com/us/app/instant-status/id6762419531" target="_blank" rel="noopener">
-            <img src="https://tools.applemediaservices.com/api/badges/download-on-the-app-store/black/en-us?size=250x83" alt="Download on the App Store" style="height: 44px;" />
-          </a>
-        </div>
-      </div>
-    </div>
+      <ol id="steps">
+        <li>
+          <span class="number">1</span>
+          <div class="step">
+            <strong>Download Instant Status</strong>
+            <a class="store" href="https://apps.apple.com/us/app/instant-status/id6762419531" target="_blank" rel="noopener">
+              <img src="https://tools.applemediaservices.com/api/badges/download-on-the-app-store/black/en-us?size=250x83" alt="Download on the App Store" />
+            </a>
+            <p class="note">For iPhone. Already have the app? Go to step 3.</p>
+          </div>
+        </li>
+        <li>
+          <span class="number">2</span>
+          <div class="step">
+            <strong>Create your account</strong>
+            <p>Sign up, then add your name.</p>
+          </div>
+        </li>
+        <li>
+          <span class="number">3</span>
+          <div class="step">
+            <strong>Come back to connect</strong>
+            <p>Tap your friend's link again, or this button.</p>
+            <a id="connectButton" href="#" class="button">Connect with my friend</a>
+          </div>
+        </li>
+      </ol>
+    </main>
 
     <script>
-      let hasRedirected = false;
+      // With the app installed, iOS opens these links in the app and this page is not shown.
+      // So most people here don't have it yet, and opening it for them would only show an error.
+      const userId = window.location.pathname.split("/").filter(Boolean).pop() || "";
+      const isInvite = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(userId);
 
-      const pathParts = window.location.pathname.split("/").filter(Boolean);
-      const userId = pathParts[pathParts.length - 1];
-
-      const deepLink = userId
-        ? `instant-status://connect/${userId}`
-        : "instant-status://connect";
-
-      function attemptRedirect() {
-        if (hasRedirected || !userId) return;
-        hasRedirected = true;
-        window.location.href = deepLink;
-      }
-
-      function init() {
-        const button = document.getElementById("openAppButton");
-        if (button) {
-          if (userId) {
-            button.href = deepLink;
-            button.addEventListener("click", function (e) {
-              e.preventDefault();
-              window.location.href = deepLink;
-            });
-          } else {
-            button.href = "https://instantstatus.app";
-            button.textContent = "Go to InstantStatus";
-          }
-        }
-
-        if (userId) {
-          setTimeout(attemptRedirect, 300);
-        }
-      }
-
-      if (document.readyState === "complete") {
-        init();
+      if (isInvite) {
+        document.getElementById("connectButton").href = `instant-status://connect/${userId}`;
       } else {
-        window.addEventListener("load", init);
+        document.getElementById("title").textContent = "This invite link is incomplete";
+        document.getElementById("intro").textContent =
+          "Ask your friend to send their invite link again.";
+        document.getElementById("steps").hidden = true;
       }
     </script>
   </body>
