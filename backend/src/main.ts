@@ -1,3 +1,7 @@
+// Before anything else: "timestamp without time zone" columns are read in the process time zone,
+// and status times are compared with the clock.
+process.env.TZ = "UTC";
+
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
 import { StructuredLogger } from "./common/logger/structured-logger";

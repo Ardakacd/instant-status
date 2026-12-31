@@ -8,9 +8,11 @@ import {
 
 import { ConnectionsService } from "../connections.service";
 import { Connection } from "../../entities/connection.entity";
+import { RemovedFriend } from "../../entities/removed-friend.entity";
 import { DeviceToken } from "../../entities/device-token.entity";
 import { User } from "../../entities/user.entity";
 import { isUserPremium, computePremiumGraceFlags } from "../../utils/premium";
+import { sendEachAndCleanup } from "../../utils/fcm";
 
 // ---------------------------------------------------------------------------
 // Mock firebase-admin config — must happen before any import resolves it
@@ -23,6 +25,8 @@ jest.mock("../../config/firebase-admin.config", () => ({
 jest.mock("../../utils/fcm", () => ({
   sendEachAndCleanup: jest.fn().mockResolvedValue(undefined),
 }));
+
+const mockSend = sendEachAndCleanup as jest.Mock;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -69,14 +73,22 @@ function makeConnection(overrides: Partial<Connection> = {}): Connection {
 // Mock factories
 // ---------------------------------------------------------------------------
 
-const mockConnectionRepository = () => ({
-  find: jest.fn(),
-  findOne: jest.fn(),
-  count: jest.fn(),
-  save: jest.fn(),
-  create: jest.fn(),
-  remove: jest.fn(),
-});
+const mockConnectionRepository = () => {
+  const manager: any = {
+    findOne: jest.fn().mockResolvedValue(null), // RemovedFriend lookup
+    delete: jest.fn().mockResolvedValue({ affected: 1 }),
+    upsert: jest.fn(),
+    transaction: jest.fn((cb: (m: any) => any) => cb(manager)),
+  };
+  return {
+    find: jest.fn(),
+    findOne: jest.fn(),
+    count: jest.fn(),
+    save: jest.fn(),
+    create: jest.fn(),
+    manager,
+  };
+};
 
 const mockDeviceTokenRepository = () => ({
   find: jest.fn().mockResolvedValue([]),
@@ -94,6 +106,7 @@ describe("ConnectionsService", () => {
   let service: ConnectionsService;
   let connRepo: ReturnType<typeof mockConnectionRepository>;
   let userRepo: ReturnType<typeof mockUserRepository>;
+  let tokenRepo: ReturnType<typeof mockDeviceTokenRepository>;
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -108,6 +121,7 @@ describe("ConnectionsService", () => {
     service = module.get<ConnectionsService>(ConnectionsService);
     connRepo = module.get(getRepositoryToken(Connection));
     userRepo = module.get(getRepositoryToken(User));
+    tokenRepo = module.get(getRepositoryToken(DeviceToken));
   });
 
   afterEach(() => {
@@ -513,6 +527,42 @@ describe("ConnectionsService", () => {
       expect(connRepo.save).not.toHaveBeenCalled();
     });
 
+    it("inserts under a savepoint and forgets the removal when the remover reconnects", async () => {
+      const saved = makeConnection();
+      const nested = { save: jest.fn().mockResolvedValue(saved) };
+      const manager = {
+        ...connRepo.manager,
+        getRepository: (entity: unknown) => (entity === Connection ? connRepo : userRepo),
+        transaction: jest.fn((cb: (m: any) => any) => cb(nested)),
+      };
+      userRepo.findOne.mockResolvedValue(makeUser());
+      connRepo.findOne.mockResolvedValue(null);
+      connRepo.count.mockResolvedValue(0);
+      connRepo.create.mockReturnValue(saved);
+
+      await service.createFromInvite(USER_A_ID, USER_B_ID, manager as any);
+
+      expect(nested.save).toHaveBeenCalledWith(saved);
+      expect(connRepo.save).not.toHaveBeenCalled();
+      expect(manager.delete).toHaveBeenCalledWith(RemovedFriend, {
+        remover_id: USER_A_ID,
+        removed_id: USER_B_ID,
+      });
+    });
+
+    it("rejects someone the invite's owner removed with the caller's usual message", async () => {
+      connRepo.findOne.mockResolvedValue(null);
+      connRepo.manager.findOne.mockResolvedValue({ remover_id: USER_A_ID });
+
+      await expect(
+        service.createFromInvite(USER_B_ID, USER_A_ID, undefined, "Invalid code"),
+      ).rejects.toThrow("Invalid code");
+      expect(connRepo.manager.findOne).toHaveBeenCalledWith(RemovedFriend, {
+        where: { remover_id: USER_A_ID, removed_id: USER_B_ID },
+      });
+      expect(connRepo.save).not.toHaveBeenCalled();
+    });
+
     it("throws NotFoundException when one of the users does not exist", async () => {
       connRepo.findOne.mockResolvedValue(null);
       userRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
@@ -627,7 +677,6 @@ describe("ConnectionsService", () => {
     it("finds the connection using the normalized pair (B deletes, stores as [A,B])", async () => {
       const conn = makeConnection();
       connRepo.findOne.mockResolvedValue(conn);
-      connRepo.remove.mockResolvedValue(conn);
 
       // B initiates deletion — must look up normalized [A, B]
       await service.delete(USER_B_ID, USER_A_ID);
@@ -637,14 +686,26 @@ describe("ConnectionsService", () => {
       });
     });
 
-    it("removes the connection from the repository", async () => {
+    it("removes the connection and records who removed whom", async () => {
       const conn = makeConnection();
       connRepo.findOne.mockResolvedValue(conn);
-      connRepo.remove.mockResolvedValue(conn);
 
-      await service.delete(USER_A_ID, USER_B_ID);
+      await service.delete(USER_B_ID, USER_A_ID);
 
-      expect(connRepo.remove).toHaveBeenCalledWith(conn);
+      expect(connRepo.manager.delete).toHaveBeenCalledWith(Connection, { id: conn.id });
+      expect(connRepo.manager.upsert).toHaveBeenCalledWith(
+        RemovedFriend,
+        { remover_id: USER_B_ID, removed_id: USER_A_ID },
+        ["remover_id", "removed_id"],
+      );
+    });
+
+    it("records nothing when the other person removed them first", async () => {
+      connRepo.findOne.mockResolvedValue(makeConnection());
+      connRepo.manager.delete.mockResolvedValue({ affected: 0 });
+
+      await expect(service.delete(USER_A_ID, USER_B_ID)).rejects.toThrow(NotFoundException);
+      expect(connRepo.manager.upsert).not.toHaveBeenCalled();
     });
 
     it("throws NotFoundException when connection does not exist", async () => {
@@ -731,21 +792,93 @@ describe("ConnectionsService", () => {
   });
 
   // =========================================================================
-  // notifyPeersUserAccountDeleted
+  // Account deletion pushes
   // =========================================================================
 
-  describe("notifyPeersUserAccountDeleted", () => {
-    it("resolves without error when user has no connections", async () => {
-      connRepo.find.mockResolvedValue([]);
+  describe("getPeerIds", () => {
+    it("returns the other side of each connection, whichever position the user is in", async () => {
+      connRepo.find.mockResolvedValue([
+        makeConnection({ user_id: USER_A_ID, friend_id: USER_B_ID }),
+        makeConnection({ user_id: USER_B_ID, friend_id: USER_C_ID }),
+      ]);
 
-      await expect(service.notifyPeersUserAccountDeleted(USER_A_ID)).resolves.toBeUndefined();
+      await expect(service.getPeerIds(USER_B_ID)).resolves.toEqual([USER_A_ID, USER_C_ID]);
     });
 
-    it("resolves without throwing even when the find fails (fire-and-forget safety)", async () => {
+    it("returns [] when the lookup fails, so account deletion is not blocked", async () => {
       connRepo.find.mockRejectedValue(new Error("DB unavailable"));
 
-      // This method absorbs errors — must not throw
-      await expect(service.notifyPeersUserAccountDeleted(USER_A_ID)).resolves.toBeUndefined();
+      await expect(service.getPeerIds(USER_A_ID)).resolves.toEqual([]);
+    });
+  });
+
+  describe("notifyPeersUserAccountDeleted", () => {
+    it("sends friend_removed to every peer without reading connections", async () => {
+      tokenRepo.find.mockResolvedValue([{ id: "t1", token: "tok", platform: "iOS" }]);
+
+      await service.notifyPeersUserAccountDeleted(USER_A_ID, [USER_B_ID, USER_C_ID]);
+
+      expect(connRepo.find).not.toHaveBeenCalled();
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      expect(mockSend.mock.calls[0][1][0].data).toMatchObject({
+        type: "friend_removed",
+        peer_user_id: USER_A_ID,
+      });
+    });
+
+    it("sends nothing when there are no peers", async () => {
+      await service.notifyPeersUserAccountDeleted(USER_A_ID, []);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it("does not throw when the token lookup fails", async () => {
+      tokenRepo.find.mockRejectedValue(new Error("DB unavailable"));
+
+      await expect(
+        service.notifyPeersUserAccountDeleted(USER_A_ID, [USER_B_ID]),
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  // =========================================================================
+  // Silent push shape
+  // =========================================================================
+
+  describe("silent pushes", () => {
+    const expectBackgroundPush = (message: any) => {
+      expect(message.notification).toBeUndefined();
+      expect(message.android).toEqual({ priority: "high" }); // no visible notification
+      expect(message.apns.headers["apns-push-type"]).toBe("background");
+      expect(message.apns.headers["apns-priority"]).toBe("5");
+      expect(message.apns.payload.aps).toEqual({ "content-available": 1 });
+    };
+
+    beforeEach(() => {
+      tokenRepo.find.mockResolvedValue([{ id: "t1", token: "tok", platform: "iOS" }]);
+    });
+
+    it("friend_removed is a background push to both sides", async () => {
+      connRepo.findOne.mockResolvedValue(makeConnection());
+
+      await service.delete(USER_A_ID, USER_B_ID);
+      await new Promise(setImmediate);
+
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      mockSend.mock.calls.forEach((call) => expectBackgroundPush(call[1][0]));
+    });
+
+    it("visibility change resync is a background push to both sides", async () => {
+      connRepo.findOne.mockResolvedValue(makeConnection());
+      connRepo.save.mockImplementation(async (c: Connection) => c);
+
+      await service.updateVisibility(USER_A_ID, USER_B_ID, false);
+      await new Promise(setImmediate);
+
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      mockSend.mock.calls.forEach((call) => {
+        expect(call[1][0].data.type).toBe("widget_resync_friends");
+        expectBackgroundPush(call[1][0]);
+      });
     });
   });
 });

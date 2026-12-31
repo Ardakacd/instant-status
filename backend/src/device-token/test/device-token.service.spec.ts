@@ -1,6 +1,7 @@
 import { Test, TestingModule } from "@nestjs/testing";
 import { getRepositoryToken } from "@nestjs/typeorm";
 import { InternalServerErrorException } from "@nestjs/common";
+import { In } from "typeorm";
 
 import { DeviceTokenService } from "../device-token.service";
 import { DeviceToken, Platform } from "../../entities/device-token.entity";
@@ -45,8 +46,7 @@ function makeDeviceToken(overrides: Partial<DeviceToken> = {}): DeviceToken {
 const mockDeviceTokenRepository = () => ({
   findOne: jest.fn(),
   find: jest.fn(),
-  save: jest.fn(),
-  create: jest.fn(),
+  upsert: jest.fn(),
   delete: jest.fn(),
 });
 
@@ -96,135 +96,105 @@ describe("DeviceTokenService", () => {
   // =========================================================================
 
   describe("registerToken", () => {
-    it("creates a new token when none exists for user+platform", async () => {
-      const savedToken = makeDeviceToken();
-      deviceTokenRepo.findOne.mockResolvedValue(null); // no existing token for this platform
-      deviceTokenRepo.find.mockResolvedValue([]);      // no other tokens for this user either
-      deviceTokenRepo.create.mockReturnValue(savedToken);
-      deviceTokenRepo.save.mockResolvedValue(savedToken);
+    const USER = "user-uuid-1";
 
-      const result = await service.registerToken(
-        "user-uuid-1",
-        "fcm-token-abc",
-        Platform.IOS,
+    it("upserts on the token, so the same device never has two owners", async () => {
+      const saved = makeDeviceToken();
+      deviceTokenRepo.find.mockResolvedValue([]);
+      deviceTokenRepo.findOne.mockResolvedValue(saved);
+
+      const result = await service.registerToken(USER, "fcm-token-abc", Platform.IOS);
+
+      expect(deviceTokenRepo.upsert).toHaveBeenCalledWith(
+        { user_id: USER, token: "fcm-token-abc", platform: Platform.IOS },
+        ["token"],
       );
+      expect(result).toBe(saved);
+    });
 
-      expect(deviceTokenRepo.create).toHaveBeenCalledWith({
-        user_id: "user-uuid-1",
-        token: "fcm-token-abc",
-        platform: Platform.IOS,
+    it("keeps the user's other device on the same platform", async () => {
+      deviceTokenRepo.find.mockResolvedValue([makeDeviceToken({ token: "phone-1" })]);
+      deviceTokenRepo.findOne.mockResolvedValue(makeDeviceToken({ id: "dt-2", token: "phone-2" }));
+
+      await service.registerToken(USER, "phone-2", Platform.IOS);
+
+      expect(deviceTokenRepo.delete).not.toHaveBeenCalled();
+    });
+
+    it("prunes the oldest rows beyond 10 devices, never the current one", async () => {
+      // Newest first, as the query orders them; the current token is the oldest row.
+      const rows = Array.from({ length: 11 }, (_, i) =>
+        makeDeviceToken({ id: `dt-${i}`, token: `tok-${i}` }),
+      );
+      deviceTokenRepo.find.mockResolvedValue(rows);
+      deviceTokenRepo.findOne.mockResolvedValue(rows[10]);
+
+      await service.registerToken(USER, "tok-10", Platform.IOS);
+
+      expect(deviceTokenRepo.find).toHaveBeenCalledWith(
+        expect.objectContaining({ order: { updated_at: "DESC" } }),
+      );
+      expect(deviceTokenRepo.delete).toHaveBeenCalledWith({ id: In(["dt-9"]), user_id: USER });
+    });
+
+    it("still succeeds when pruning fails", async () => {
+      const rows = Array.from({ length: 10 }, (_, i) =>
+        makeDeviceToken({ id: `dt-${i}`, token: `tok-${i}` }),
+      );
+      const saved = makeDeviceToken({ token: "new" });
+      deviceTokenRepo.find.mockResolvedValue(rows);
+      deviceTokenRepo.findOne.mockResolvedValue(saved);
+      deviceTokenRepo.delete.mockRejectedValue(new Error("DB busy"));
+
+      await expect(service.registerToken(USER, "new", Platform.IOS)).resolves.toBe(saved);
+    });
+
+    describe("new device alert", () => {
+      const register = (existing: DeviceToken[], user: User | null) => {
+        deviceTokenRepo.find.mockResolvedValue(existing);
+        deviceTokenRepo.findOne.mockResolvedValue(makeDeviceToken());
+        userService.findById.mockResolvedValue(user);
+        return service.registerToken(USER, "new-ios-token", Platform.IOS);
+      };
+      const androidToken = () => makeDeviceToken({ platform: Platform.ANDROID });
+
+      it("is sent for the first device on a new platform", async () => {
+        const user = makeUser();
+        await register([androidToken()], user);
+        expect(emailService.sendNewDeviceAlert).toHaveBeenCalledWith(
+          user.email,
+          { platform: Platform.IOS },
+          user.first_name,
+        );
       });
-      expect(deviceTokenRepo.save).toHaveBeenCalledWith(savedToken);
-      expect(result).toBe(savedToken);
-    });
 
-    it("updates existing token when one already exists for user+platform (upsert)", async () => {
-      const existing = makeDeviceToken({ token: "old-token" });
-      const updated = makeDeviceToken({ token: "new-token" });
-      deviceTokenRepo.findOne.mockResolvedValue(existing);
-      deviceTokenRepo.save.mockResolvedValue(updated);
+      it("is not sent for the user's first device", async () => {
+        await register([], makeUser());
+        expect(emailService.sendNewDeviceAlert).not.toHaveBeenCalled();
+      });
 
-      const result = await service.registerToken(
-        "user-uuid-1",
-        "new-token",
-        Platform.IOS,
-      );
+      it("is not sent when the platform is already known (token refresh)", async () => {
+        await register([makeDeviceToken({ token: "old-ios-token" })], makeUser());
+        expect(emailService.sendNewDeviceAlert).not.toHaveBeenCalled();
+      });
 
-      // Token field should be overwritten before save
-      expect(existing.token).toBe("new-token");
-      // Should save the existing row, not create a new one
-      expect(deviceTokenRepo.create).not.toHaveBeenCalled();
-      expect(deviceTokenRepo.save).toHaveBeenCalledWith(existing);
-      expect(result).toBe(updated);
-    });
+      it("is not sent when first_login_at is null", async () => {
+        await register([androidToken()], makeUser({ first_login_at: null }));
+        expect(emailService.sendNewDeviceAlert).not.toHaveBeenCalled();
+      });
 
-    it("sends new device alert when user has existing devices on other platforms and has first_login_at", async () => {
-      const user = makeUser({ first_login_at: new Date("2026-01-01T00:00:00.000Z") });
-      const androidToken = makeDeviceToken({ platform: Platform.ANDROID });
-      const newIosToken = makeDeviceToken({ platform: Platform.IOS });
-
-      deviceTokenRepo.findOne.mockResolvedValue(null); // no existing iOS token
-      deviceTokenRepo.find.mockResolvedValue([androidToken]); // has Android token
-      deviceTokenRepo.create.mockReturnValue(newIosToken);
-      deviceTokenRepo.save.mockResolvedValue(newIosToken);
-      userService.findById.mockResolvedValue(user);
-      emailService.sendNewDeviceAlert.mockResolvedValue(undefined);
-
-      await service.registerToken("user-uuid-1", "new-ios-token", Platform.IOS);
-
-      expect(userService.findById).toHaveBeenCalledWith("user-uuid-1");
-      expect(emailService.sendNewDeviceAlert).toHaveBeenCalledWith(
-        user.email,
-        { platform: Platform.IOS },
-        user.first_name,
-      );
-    });
-
-    it("does NOT send email if it is the user's first device (no other existing tokens)", async () => {
-      const newToken = makeDeviceToken();
-      deviceTokenRepo.findOne.mockResolvedValue(null); // no existing token for platform
-      deviceTokenRepo.find.mockResolvedValue([]);      // no other tokens at all
-      deviceTokenRepo.create.mockReturnValue(newToken);
-      deviceTokenRepo.save.mockResolvedValue(newToken);
-
-      await service.registerToken("user-uuid-1", "fcm-token", Platform.IOS);
-
-      expect(emailService.sendNewDeviceAlert).not.toHaveBeenCalled();
-      expect(userService.findById).not.toHaveBeenCalled();
-    });
-
-    it("does NOT send email if first_login_at is null", async () => {
-      const user = makeUser({ first_login_at: null });
-      const androidToken = makeDeviceToken({ platform: Platform.ANDROID });
-      const newIosToken = makeDeviceToken({ platform: Platform.IOS });
-
-      deviceTokenRepo.findOne.mockResolvedValue(null);
-      deviceTokenRepo.find.mockResolvedValue([androidToken]);
-      deviceTokenRepo.create.mockReturnValue(newIosToken);
-      deviceTokenRepo.save.mockResolvedValue(newIosToken);
-      userService.findById.mockResolvedValue(user);
-
-      await service.registerToken("user-uuid-1", "new-ios-token", Platform.IOS);
-
-      expect(emailService.sendNewDeviceAlert).not.toHaveBeenCalled();
-    });
-
-    it("does NOT send email if platform already has a token (token refresh, not new device)", async () => {
-      const existing = makeDeviceToken({ token: "old-ios-token", platform: Platform.IOS });
-      const updated = makeDeviceToken({ token: "refreshed-ios-token", platform: Platform.IOS });
-      deviceTokenRepo.findOne.mockResolvedValue(existing); // existing iOS token found
-      deviceTokenRepo.save.mockResolvedValue(updated);
-
-      await service.registerToken("user-uuid-1", "refreshed-ios-token", Platform.IOS);
-
-      // When updating an existing token, the email branch is never reached
-      expect(userService.findById).not.toHaveBeenCalled();
-      expect(emailService.sendNewDeviceAlert).not.toHaveBeenCalled();
-    });
-
-    it("gracefully handles email service failure — does not throw, still returns token", async () => {
-      const user = makeUser({ first_login_at: new Date("2026-01-01T00:00:00.000Z") });
-      const androidToken = makeDeviceToken({ platform: Platform.ANDROID });
-      const newIosToken = makeDeviceToken({ platform: Platform.IOS });
-
-      deviceTokenRepo.findOne.mockResolvedValue(null);
-      deviceTokenRepo.find.mockResolvedValue([androidToken]);
-      deviceTokenRepo.create.mockReturnValue(newIosToken);
-      deviceTokenRepo.save.mockResolvedValue(newIosToken);
-      userService.findById.mockResolvedValue(user);
-      emailService.sendNewDeviceAlert.mockRejectedValue(new Error("SMTP timeout"));
-
-      // Should not throw despite the email failure
-      const result = await service.registerToken("user-uuid-1", "new-ios-token", Platform.IOS);
-
-      expect(result).toBe(newIosToken);
+      it("does not fail registration when the email fails", async () => {
+        emailService.sendNewDeviceAlert.mockRejectedValue(new Error("SMTP timeout"));
+        await expect(register([androidToken()], makeUser())).resolves.toBeDefined();
+      });
     });
 
     it("throws InternalServerErrorException on DB failure", async () => {
-      deviceTokenRepo.findOne.mockRejectedValue(new Error("DB connection lost"));
+      deviceTokenRepo.find.mockResolvedValue([]);
+      deviceTokenRepo.upsert.mockRejectedValue(new Error("DB connection lost"));
 
       await expect(
-        service.registerToken("user-uuid-1", "token", Platform.IOS),
+        service.registerToken(USER, "token", Platform.IOS),
       ).rejects.toThrow(InternalServerErrorException);
     });
   });

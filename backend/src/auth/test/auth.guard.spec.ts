@@ -1,4 +1,4 @@
-import { ExecutionContext, UnauthorizedException, ForbiddenException } from "@nestjs/common";
+import { ExecutionContext, InternalServerErrorException, UnauthorizedException, ForbiddenException } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { Test, TestingModule } from "@nestjs/testing";
 
@@ -50,6 +50,7 @@ function makeContext(
 
 const mockAuthService = () => ({
   verifyFirebaseToken: jest.fn(),
+  isEmailVerified: jest.fn(async (token: any) => token.email_verified === true),
 });
 
 const mockUserService = () => ({
@@ -232,6 +233,19 @@ describe("AuthGuard", () => {
       });
     });
 
+    it("lets the user in when the token is outdated but Firebase says the email is verified", async () => {
+      const decoded = { uid: "firebase-uid-1", email_verified: false };
+      authService.verifyFirebaseToken.mockResolvedValue(decoded as any);
+      authService.isEmailVerified.mockResolvedValue(true);
+      userService.findByFirebaseUid.mockResolvedValue(makeUser());
+      reflector.getAllAndOverride.mockReturnValue(false);
+
+      const ctx = makeContext({ authorization: "Bearer some-token" });
+
+      await expect(guard.canActivate(ctx)).resolves.toBe(true);
+      expect(authService.isEmailVerified).toHaveBeenCalledWith(decoded);
+    });
+
     it("allows unverified email when endpoint is decorated with @AllowUnverifiedEmail()", async () => {
       const user = makeUser();
       const decoded = { uid: "firebase-uid-1", email_verified: false };
@@ -302,15 +316,17 @@ describe("AuthGuard", () => {
   // =========================================================================
 
   describe("unexpected errors from AuthService", () => {
-    it("wraps unexpected errors in UnauthorizedException with UNAUTHORIZED", async () => {
-      authService.verifyFirebaseToken.mockRejectedValue(new Error("network failure"));
+    // The app signs the user out on 401 UNAUTHORIZED, so our own failures must be a 500.
+    it.each([
+      ["an unknown error", new Error("network failure")],
+      ["a database failure", new InternalServerErrorException("Failed to find user")],
+    ])("answers 500, never 401, on %s", async (_name, error) => {
+      authService.verifyFirebaseToken.mockResolvedValue({ uid: "u", email_verified: true } as any);
+      userService.findByFirebaseUid.mockRejectedValue(error);
 
       const ctx = makeContext({ authorization: "Bearer some-token" });
 
-      await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
-      await expect(guard.canActivate(ctx)).rejects.toMatchObject({
-        response: expect.objectContaining({ errorCode: "UNAUTHORIZED" }),
-      });
+      await expect(guard.canActivate(ctx)).rejects.toMatchObject({ status: 500 });
     });
 
     it("re-throws UnauthorizedException as-is without wrapping", async () => {

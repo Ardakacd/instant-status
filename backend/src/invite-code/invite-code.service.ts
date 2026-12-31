@@ -12,6 +12,10 @@ import { User } from "../entities/user.entity";
 import { ConnectionsService } from "../connections/connections.service";
 import { redactUid } from "../utils/redact";
 
+const LINK_NOT_FOUND =
+  "We could not find this person. The link may be incorrect or outdated. Ask your friend to send their invite again.";
+const CODE_NOT_FOUND = "Invalid or expired invite code";
+
 @Injectable()
 export class InviteCodeService {
   private readonly logger = new StructuredLogger(InviteCodeService.name);
@@ -63,47 +67,48 @@ export class InviteCodeService {
         if (existing) return existing;
       }
 
-      return await this.dataSource.transaction(async (manager) => {
-        let code!: string;
-        const maxAttempts = 10;
+      const maxAttempts = 10;
 
-        for (let attempts = 0; attempts < maxAttempts; attempts++) {
-          code = this.generateRandomCode();
+      for (let attempts = 0; attempts < maxAttempts; attempts++) {
+        const code = this.generateRandomCode();
 
-          try {
-            const invite = manager.create(InviteCode, {
-              code,
-              owner_user_id: userId,
-              expires_at: expiresAt,
-            });
-
-            return await manager.save(invite);
-          } catch (err: any) {
-            if (err.code === "23505") {
-              // Unique violation → retry
-              this.logger.warn(
-                `Code collision detected for code ${code}, attempt ${attempts + 1}/${maxAttempts}`
-              );
-              continue;
-            }
-            this.logger.error(
-              `Unexpected error generating invite code: ${err.message}`,
-              err.stack
+        try {
+          // One transaction per attempt: a collision aborts its transaction, so retrying
+          // inside the same one could never succeed.
+          return await this.dataSource.transaction((manager) =>
+            manager.save(
+              manager.create(InviteCode, {
+                code,
+                owner_user_id: userId,
+                expires_at: expiresAt,
+              })
+            )
+          );
+        } catch (err: any) {
+          if (err.code === "23505") {
+            // Unique violation → retry
+            this.logger.warn(
+              `Code collision detected for code ${code}, attempt ${attempts + 1}/${maxAttempts}`
             );
-            throw new InternalServerErrorException(
-              "Failed to generate invite code"
-            );
+            continue;
           }
+          this.logger.error(
+            `Unexpected error generating invite code: ${err.message}`,
+            err.stack
+          );
+          throw new InternalServerErrorException(
+            "Failed to generate invite code"
+          );
         }
+      }
 
-        // Failed to generate unique code after max attempts
-        this.logger.error(
-          `Failed to generate unique invite code after ${maxAttempts} attempts for user ${userId}`
-        );
-        throw new InternalServerErrorException(
-          "Failed to generate unique invite code. Please try again."
-        );
-      });
+      // Failed to generate unique code after max attempts
+      this.logger.error(
+        `Failed to generate unique invite code after ${maxAttempts} attempts for user ${userId}`
+      );
+      throw new InternalServerErrorException(
+        "Failed to generate unique invite code. Please try again."
+      );
     } catch (error) {
       if (
         error instanceof NotFoundException ||
@@ -138,7 +143,7 @@ export class InviteCodeService {
             .getOne();
 
           if (!inviteCode) {
-            throw new NotFoundException("Invalid or expired invite code");
+            throw new NotFoundException(CODE_NOT_FOUND);
           }
 
           if (inviteCode.used_by_user_id) {
@@ -157,7 +162,8 @@ export class InviteCodeService {
           const connection = await this.connectionsService.createFromInvite(
             userId,
             inviteCode.owner_user_id,
-            manager
+            manager,
+            CODE_NOT_FOUND
           );
 
           this.logger.log(
@@ -223,7 +229,7 @@ export class InviteCodeService {
 
       if (!targetUser) {
         throw new NotFoundException(
-          "We could not find this person. The link may be incorrect or outdated. Ask your friend to send their invite again.",
+          LINK_NOT_FOUND,
         );
       }
 
@@ -246,7 +252,12 @@ export class InviteCodeService {
         }
 
         // Create connection directly (shareable links are multi-use)
-        return this.connectionsService.createFromInvite(userId, targetUserId, manager);
+        return this.connectionsService.createFromInvite(
+          userId,
+          targetUserId,
+          manager,
+          LINK_NOT_FOUND
+        );
       });
 
       this.logger.log(

@@ -33,8 +33,8 @@ export class AuthController {
   @AllowUnverifiedEmail() // Must work before the user has verified their email
   // 10/min per IP — high enough not to block multiple users behind the same NAT
   // (family WiFi, mobile carrier CGNAT). The real abuse defense is the per-UID
-  // 60s dedup window in AuthService.sendEmailVerification, which silently
-  // absorbs duplicate sends and protects Firebase's quota.
+  // 60s dedup window in AuthService.sendEmailVerification, which rejects
+  // duplicate sends and protects Firebase's quota.
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async sendEmailVerification(@Request() req) {
     await this.authService.sendEmailVerification(req.user.firebase_uid);

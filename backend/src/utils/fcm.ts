@@ -14,11 +14,32 @@ const INVALID_TOKEN_CODES = [
   "messaging/registration-token-not-registered",
 ];
 
+/** sendEach rejects the whole call above this many messages. */
+const FCM_MAX_MESSAGES_PER_CALL = 500;
+
 /**
  * Send FCM messages and clean up invalid tokens from the database.
  * Both status updates and friend-added notifications share this pattern.
  */
 export async function sendEachAndCleanup(
+  firebaseAdmin: admin.app.App,
+  messages: any[],
+  tokenToIdMap: Map<string, string>,
+  deviceTokenRepository: Repository<DeviceToken>,
+  logger: StructuredLogger,
+): Promise<void> {
+  for (let i = 0; i < messages.length; i += FCM_MAX_MESSAGES_PER_CALL) {
+    await sendChunkAndCleanup(
+      firebaseAdmin,
+      messages.slice(i, i + FCM_MAX_MESSAGES_PER_CALL),
+      tokenToIdMap,
+      deviceTokenRepository,
+      logger,
+    );
+  }
+}
+
+async function sendChunkAndCleanup(
   firebaseAdmin: admin.app.App,
   messages: any[],
   tokenToIdMap: Map<string, string>,

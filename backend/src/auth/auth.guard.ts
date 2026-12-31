@@ -4,6 +4,8 @@ import {
   ExecutionContext,
   UnauthorizedException,
   ForbiddenException,
+  HttpException,
+  InternalServerErrorException,
   SetMetadata,
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
@@ -74,7 +76,10 @@ export class AuthGuard implements CanActivate {
         ALLOW_UNVERIFIED_EMAIL_KEY,
         [context.getHandler(), context.getClass()],
       );
-      if (!allowUnverified && !decodedToken.email_verified) {
+      if (
+        !allowUnverified &&
+        !(await this.authService.isEmailVerified(decodedToken))
+      ) {
         throw new ForbiddenException({
           message: "Please verify your email address to continue.",
           errorCode: "EMAIL_NOT_VERIFIED",
@@ -84,14 +89,11 @@ export class AuthGuard implements CanActivate {
       request.user = user;
       return true;
     } catch (error) {
-      // If it's already an Unauthorized/ForbiddenException, re-throw as-is
-      if (
-        error instanceof UnauthorizedException ||
-        error instanceof ForbiddenException
-      ) {
+      if (error instanceof HttpException) {
         throw error;
       }
-      // Otherwise, log and wrap in generic unauthorized error
+      // Our own failure (e.g. database down), not a bad session. Never answer 401 here:
+      // the app signs the user out on UNAUTHORIZED.
       this.logger.error(
         `Auth guard error: ${error instanceof Error ? error.message : String(error)}`,
         {
@@ -100,10 +102,9 @@ export class AuthGuard implements CanActivate {
           stack: error instanceof Error ? error.stack : undefined,
         }
       );
-      throw new UnauthorizedException({
-        message: "You are not authorized",
-        errorCode: "UNAUTHORIZED",
-      });
+      throw new InternalServerErrorException(
+        "Something went wrong. Please try again.",
+      );
     }
   }
 }

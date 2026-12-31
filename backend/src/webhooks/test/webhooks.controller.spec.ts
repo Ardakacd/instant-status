@@ -84,11 +84,14 @@ describe("WebhooksController", () => {
         ).rejects.toThrow(BadRequestException);
       });
 
-      it("throws 400 when event.type is invalid", async () => {
-        const payload = { event: { id: "evt_001", type: "BOGUS_TYPE", app_user_id: "user_abc" } };
+      it.each([
+        ["an event type we don't know", { type: "TEMPORARY_ENTITLEMENT_GRANT" }],
+        ["a dashboard grant", { type: "NON_RENEWING_PURCHASE", period_type: "PROMOTIONAL" }],
+      ])("accepts %s", async (_name, fields) => {
+        const event = { id: "evt_001", app_user_id: "user_abc", ...fields };
         await expect(
-          controller.handleRevenueCatWebhook(payload, VALID_AUTH)
-        ).rejects.toThrow(BadRequestException);
+          controller.handleRevenueCatWebhook({ event }, VALID_AUTH)
+        ).resolves.toEqual({ received: true });
       });
 
       it("throws 400 when event object is missing", async () => {
@@ -97,7 +100,7 @@ describe("WebhooksController", () => {
         ).rejects.toThrow(BadRequestException);
       });
 
-      it("accepts a lifetime purchase, which has a null expiration", async () => {
+      it("accepts a lifetime purchase, which has no expiration", async () => {
         const event = {
           id: "evt_life",
           type: "NON_RENEWING_PURCHASE",

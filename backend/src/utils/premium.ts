@@ -36,5 +36,10 @@ export function computePremiumGraceFlags(
   return { is_in_grace_period, should_reset_custom_status };
 }
 
+/** Pro features are available: active subscription or 3-day grace period. */
+export function hasPremiumAccess(user: { premium_until: Date | null }): boolean {
+  return isUserPremium(user) || computePremiumGraceFlags(user).is_in_grace_period;
+}
+
 /** Far-future date for lifetime purchases (RevenueCat sends null expiration) */
 export const LIFETIME_PREMIUM_UNTIL = new Date("9999-12-31T23:59:59.999Z");

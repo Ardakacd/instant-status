@@ -6,7 +6,7 @@ import {
 } from "@nestjs/common";
 import { StructuredLogger } from "../common/logger/structured-logger";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, In } from "typeorm";
+import { Repository, In, LessThanOrEqual } from "typeorm";
 import { Status } from "../entities/status.entity";
 import { StatusOption } from "../entities/status-option.entity";
 import { Connection } from "../entities/connection.entity";
@@ -17,7 +17,10 @@ import * as admin from "firebase-admin";
 import { getFirebaseAdmin } from "../config/firebase-admin.config";
 import { redactUid } from "../utils/redact";
 import { sendEachAndCleanup } from "../utils/fcm";
-import { isUserPremium, computePremiumGraceFlags } from "../utils/premium";
+import { hasPremiumAccess } from "../utils/premium";
+
+/** How long FCM/APNs may hold a status push for an offline device. */
+const STATUS_PUSH_MAX_TTL_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class StatusService {
@@ -63,10 +66,7 @@ export class StatusService {
           throw new InternalServerErrorException("User not found");
         }
 
-        const isPremium = isUserPremium(user);
-        const { is_in_grace_period } = computePremiumGraceFlags(user);
-
-        if (!isPremium && !is_in_grace_period) {
+        if (!hasPremiumAccess(user)) {
           if (user.premium_until) {
             // Had premium but expired beyond grace period — reset to default
             const defaultOption =
@@ -127,11 +127,9 @@ export class StatusService {
       // Note: Firebase/Apple handle throttling on their end if notifications are sent too rapidly
       // Display name is passed from controller to avoid extra database query
       this.sendStatusUpdatePush(
-        userId,
-        option,
+        reloadedStatus,
+        reloadedStatus.option ?? option,
         displayName,
-        note,
-        expiresAt,
       ).catch((error) => {
         this.logger.warn(
           `Failed to send push notifications for status update: ${error.message}`,
@@ -176,7 +174,8 @@ export class StatusService {
         // Persist the correction (fire and forget to avoid blocking)
         this.statusRepository
           .update(
-            { user_id: status.user_id },
+            // Still expired: don't overwrite a status set in the meantime.
+            { user_id: status.user_id, expires_at: LessThanOrEqual(now) },
             {
               option_id: defaultOption.id,
               expires_at: null,
@@ -196,6 +195,38 @@ export class StatusService {
     }
 
     return status;
+  }
+
+  /**
+   * Custom statuses are a Pro feature: once premium and its grace period are over, fall back
+   * to the default option. Like expiration, this is checked when the status is read.
+   */
+  private async correctLapsedCustomStatus(
+    status: Status,
+    owner: User | null,
+  ): Promise<void> {
+    if (!status.option?.user_id || !owner || hasPremiumAccess(owner)) return;
+
+    const defaultOption =
+      await this.statusOptionService.getDefaultStatusOption();
+    if (!defaultOption) return;
+
+    const customOptionId = status.option.id;
+    status.option_id = defaultOption.id;
+    status.option = defaultOption;
+    status.note = null;
+    status.expires_at = null;
+    this.statusRepository
+      .update(
+        // Still on that option: don't overwrite a status set in the meantime.
+        { user_id: status.user_id, option_id: customOptionId },
+        { option_id: defaultOption.id, note: null, expires_at: null },
+      )
+      .catch((error) => {
+        this.logger.warn(
+          `Failed to persist lapsed custom status reset: ${error.message}`,
+        );
+      });
   }
 
   /**
@@ -248,7 +279,14 @@ export class StatusService {
       });
 
       // Apply lazy expiration check
-      return await this.checkAndCorrectExpiration(status);
+      const current = await this.checkAndCorrectExpiration(status);
+      if (current?.option?.user_id) {
+        const owner = await this.userRepository.findOne({
+          where: { id: userId },
+        });
+        await this.correctLapsedCustomStatus(current, owner);
+      }
+      return current;
     } catch (error: any) {
       this.logger.error(
         `Error getting user status: ${error.message}`,
@@ -310,6 +348,10 @@ export class StatusService {
         relations: ["user", "option"],
       });
 
+      await Promise.all(
+        statuses.map((s) => this.correctLapsedCustomStatus(s, s.user)),
+      );
+
       // Create a map of friendId -> status for quick lookup
       // Filter out statuses where user is null (user was deleted but status still exists)
       const statusMap = new Map(
@@ -344,7 +386,9 @@ export class StatusService {
               : null,
             note: null,
             expires_at: null,
-            updated_at: new Date(0).toISOString(),
+            // Newer than any status they set before hiding, so clients ignore a push
+            // for it that arrives late. The real time would reveal their activity.
+            updated_at: new Date().toISOString(),
           };
         }
 
@@ -410,13 +454,16 @@ export class StatusService {
     }
   }
 
+  /**
+   * Built entirely from the reloaded row so content and timestamp always belong to the
+   * same write, even when two updates overlap.
+   */
   private async sendStatusUpdatePush(
-    userId: string,
+    status: Status,
     option: StatusOption,
     displayName: string,
-    note?: string,
-    expiresAt?: Date,
   ) {
+    const { user_id: userId, note, expires_at: expiresAt } = status;
     try {
       // Find all connections where this user is involved
       // We'll filter by visibility (a_shows_status && b_shows_status) after fetching
@@ -461,22 +508,18 @@ export class StatusService {
       // Body is only included if there's a note - mobile app will format expiration using user's locale
       const body = truncatedNote || undefined;
 
-      // Prepare timestamp for widget freshness check
-      const timestamp = new Date().toISOString();
+      // Clients drop a push older than what they already stored. Use the row's updated_at,
+      // the same clock GET /status/friends reports, so the two are comparable.
+      const timestamp = status.updated_at.toISOString();
 
-      // Determine notification priority based on expiration duration
-      // For statuses expiring in under 5 minutes, use normal priority to reduce battery/system cost
-      const MIN_DURATION_FOR_HIGH_PRIORITY_MS = 5 * 60 * 1000; // 5 minutes
+      // Don't alert an offline device about a status that has already ended.
       const now = Date.now();
-      const isShortDuration =
-        expiresAt &&
-        expiresAt.getTime() - now < MIN_DURATION_FOR_HIGH_PRIORITY_MS;
-
-      // Use normal priority for short durations, high priority otherwise
-      const androidPriority = isShortDuration
-        ? ("normal" as const)
-        : ("high" as const);
-      const apnsPriority = isShortDuration ? "5" : "10";
+      const maxDeliveryAt = now + STATUS_PUSH_MAX_TTL_MS;
+      const alertDeliveryAt = expiresAt
+        ? Math.min(expiresAt.getTime(), maxDeliveryAt)
+        : maxDeliveryAt;
+      const alertTtlMs = Math.max(alertDeliveryAt - now, 0);
+      const toApnsExpiration = (ms: number) => String(Math.floor(ms / 1000));
 
       // Prepare common data payload
       const commonData = {
@@ -507,7 +550,8 @@ export class StatusService {
           },
           data: commonData,
           android: {
-            priority: androidPriority,
+            priority: "high" as const,
+            ttl: alertTtlMs,
             notification: {
               sound: "default",
               channelId: "default",
@@ -515,7 +559,8 @@ export class StatusService {
           },
           apns: {
             headers: {
-              "apns-priority": apnsPriority,
+              "apns-priority": "10",
+              "apns-expiration": toApnsExpiration(alertDeliveryAt),
               "apns-push-type": "alert", // Required for visible notifications
             },
             payload: {
@@ -545,6 +590,8 @@ export class StatusService {
               headers: {
                 "apns-push-type": "background",
                 "apns-priority": "5",
+                // Silent, so it can outlive the status and still refresh the widget.
+                "apns-expiration": toApnsExpiration(maxDeliveryAt),
               },
               payload: {
                 aps: {
@@ -552,6 +599,15 @@ export class StatusService {
                 },
               },
             },
+          });
+        } else if (alertDeliveryAt < maxDeliveryAt) {
+          // Android: when the alert expires with the status, a phone that was offline would
+          // keep showing the status before it. Data only, so nothing is displayed. High
+          // priority: Android won't start the background handler for anything lower.
+          messages.push({
+            token: token.token,
+            data: commonData,
+            android: { priority: "high" as const, ttl: STATUS_PUSH_MAX_TTL_MS },
           });
         }
       }

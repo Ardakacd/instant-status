@@ -17,6 +17,7 @@ import { User } from "./entities/user.entity";
 import { Status } from "./entities/status.entity";
 import { StatusOption } from "./entities/status-option.entity";
 import { Connection } from "./entities/connection.entity";
+import { RemovedFriend } from "./entities/removed-friend.entity";
 import { InviteCode } from "./entities/invite-code.entity";
 import { DeviceToken } from "./entities/device-token.entity";
 import { ProcessedWebhook } from "./entities/processed-webhook.entity";
@@ -55,6 +56,7 @@ import { HealthController } from "./health.controller";
         Status,
         StatusOption,
         Connection,
+        RemovedFriend,
         InviteCode,
         DeviceToken,
         ProcessedWebhook,

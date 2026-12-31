@@ -6,7 +6,7 @@ import { LessThan, Repository } from "typeorm";
 import { UserService } from "../user/user.service";
 import { ProcessedWebhook } from "../entities/processed-webhook.entity";
 import { RevenueCatWebhookEvent } from "./webhooks.controller";
-import { LIFETIME_PREMIUM_UNTIL } from "../utils/premium";
+import { LIFETIME_PREMIUM_UNTIL, isUserPremium } from "../utils/premium";
 
 @Injectable()
 export class WebhooksService implements OnModuleInit {
@@ -157,7 +157,12 @@ export class WebhooksService implements OnModuleInit {
         }
 
         case "NON_RENEWING_PURCHASE": {
-          // One-time purchase — no expiration date, grant lifetime premium
+          // Lifetime purchase (no expiration) or a grant from the RevenueCat dashboard, which
+          // can be time-limited. Lifetime can't be undone, so the entitlement must be present.
+          if (!isPremiumEntitlement) {
+            this.logger.warn(`NON_RENEWING_PURCHASE without the premium entitlement for ${redactUid(app_user_id)} — skipping`);
+            break;
+          }
           const identifier = await this.resolveUserIdentifier(event.event);
           if (!identifier) {
             this.logger.warn(`No user found for NON_RENEWING_PURCHASE (app_user_id: ${redactUid(app_user_id)})`);
@@ -165,10 +170,10 @@ export class WebhooksService implements OnModuleInit {
           }
           await this.userService.updatePremiumExpirationByRevenueCatId(
             identifier,
-            LIFETIME_PREMIUM_UNTIL
+            premiumUntil
           );
           this.logger.log(
-            `Updated user ${redactUid(identifier)} premium_until: lifetime (NON_RENEWING_PURCHASE)`
+            `Updated user ${redactUid(identifier)} premium_until: ${premiumUntil.toISOString()} (NON_RENEWING_PURCHASE)`
           );
           break;
         }
@@ -205,7 +210,7 @@ export class WebhooksService implements OnModuleInit {
             identifier,
             null
           );
-          this.logger.log(`Updated user ${redactUid(identifier)} to free (expired)`);
+          this.logger.log(`Processed expiration for user ${redactUid(identifier)}`);
           break;
         }
 
@@ -240,24 +245,44 @@ export class WebhooksService implements OnModuleInit {
           break;
 
         case "TRANSFER": {
-          // Subscription moved from old account(s) to new. Revoke premium from transferor.
-          // Transferee will receive RENEWAL/INITIAL_PURCHASE separately.
+          // Subscription moved from old account(s) to new. RevenueCat sends no other event
+          // until the next renewal, so carry the paid-until date over, then revoke it.
           const fromIds = transferred_from ?? [];
+          const toIds = transferred_to ?? [];
+          const toUsers = await Promise.all(
+            toIds.map((id) => this.userService.findUserByRevenueCatIdentifier(id)),
+          );
+          const toIndex = toUsers.findIndex((u) => u !== null);
+          const toUser = toIndex >= 0 ? toUsers[toIndex] : null;
           const transferErrors: Error[] = [];
           for (const oldId of fromIds) {
             try {
               const user = await this.userService.findUserByRevenueCatIdentifier(oldId);
-              if (user) {
+              // Both IDs can be aliases of the same account: nothing moved.
+              if (user && user.id !== toUser?.id) {
+                // Grant before revoking, so a retry after a failure still has the date.
+                // Lifetime access is never revoked, so it is not copied either.
+                if (
+                  toUser &&
+                  isUserPremium(user) &&
+                  user.premium_until!.getTime() !== LIFETIME_PREMIUM_UNTIL.getTime()
+                ) {
+                  await this.userService.updatePremiumExpirationByRevenueCatId(
+                    toIds[toIndex],
+                    user.premium_until
+                  );
+                }
                 await this.userService.updatePremiumExpirationByRevenueCatId(
                   oldId,
-                  null
+                  null,
+                  true // revoke now, even though the paid period is still running
                 );
                 this.logger.log(`Transfer: revoked premium from ${redactUid(oldId)}`);
               }
             } catch (transferError: any) {
               // Collect failures — rethrow after the loop so the outer catch
               // can unclaim the event and let RevenueCat retry.
-              // Already-revoked IDs are idempotent on retry (premium_until stays null).
+              // Already-revoked IDs are idempotent on retry (no longer premium).
               this.logger.error(
                 `Transfer: failed to revoke premium from ${redactUid(oldId)}: ${transferError.message}`,
                 transferError.stack

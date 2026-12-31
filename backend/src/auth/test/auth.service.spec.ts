@@ -140,6 +140,29 @@ describe("AuthService", () => {
   // syncAuthState
   // =========================================================================
 
+  describe("isEmailVerified", () => {
+    const token = (email_verified?: boolean) =>
+      ({ uid: "uid-1", email_verified }) as any;
+
+    it("trusts a verified token without asking Firebase", async () => {
+      await expect(service.isEmailVerified(token(true))).resolves.toBe(true);
+      expect(mockGetUser).not.toHaveBeenCalled();
+    });
+
+    it("asks Firebase when the token says unverified", async () => {
+      mockGetUser.mockResolvedValueOnce({ emailVerified: true });
+      await expect(service.isEmailVerified(token(false))).resolves.toBe(true);
+      expect(mockGetUser).toHaveBeenCalledWith("uid-1");
+    });
+
+    it("is false when Firebase says unverified, or can't be reached", async () => {
+      mockGetUser.mockResolvedValueOnce({ emailVerified: false });
+      await expect(service.isEmailVerified(token(false))).resolves.toBe(false);
+      mockGetUser.mockRejectedValueOnce(new Error("unavailable"));
+      await expect(service.isEmailVerified(token())).resolves.toBe(false);
+    });
+  });
+
   describe("syncAuthState", () => {
     describe("production flow (real Firebase token)", () => {
       beforeEach(() => {
@@ -234,6 +257,30 @@ describe("AuthService", () => {
         // The call is non-blocking (fire-and-forget), so we just assert the
         // method returned successfully without waiting.
         expect(result.emailVerified).toBe(false);
+      });
+
+      it("sends the automatic verification email on the first sync only", async () => {
+        const send = jest.spyOn(service, "sendEmailVerification").mockResolvedValue();
+        mockVerifyIdToken.mockResolvedValue(
+          makeDecodedToken({
+            email_verified: false,
+            firebase: { sign_in_provider: "password" },
+          }),
+        );
+        mockGetUser.mockResolvedValue({ emailVerified: false });
+        const fresh = { first_name: null, last_name: null, created_at: new Date() };
+
+        userService.findByFirebaseUid.mockResolvedValue(null);
+        userService.findByEmail.mockResolvedValue(null);
+        userService.create.mockResolvedValue(makeUser(fresh));
+        await service.syncAuthState("token");
+        expect(send).toHaveBeenCalledTimes(1);
+
+        userService.findByFirebaseUid.mockResolvedValue(
+          makeUser({ ...fresh, first_login_at: new Date() }),
+        );
+        await service.syncAuthState("token");
+        expect(send).toHaveBeenCalledTimes(1);
       });
 
       it("creates a new user when they do not exist in the database", async () => {
@@ -495,6 +542,18 @@ describe("AuthService", () => {
         "alice@example.com",
         "https://verify.link/abc",
       );
+    });
+
+    it("answers 429 instead of claiming success when an email was just sent", async () => {
+      mockGetUser.mockResolvedValue({ email: "alice@example.com", emailVerified: false });
+      mockGenerateEmailVerificationLink.mockResolvedValue("https://verify.link/abc");
+
+      await service.sendEmailVerification("firebase-uid-1");
+
+      await expect(
+        service.sendEmailVerification("firebase-uid-1"),
+      ).rejects.toMatchObject({ status: 429 });
+      expect(emailService.sendEmailVerification).toHaveBeenCalledTimes(1);
     });
 
     it("throws BadRequestException when the Firebase user has no email", async () => {

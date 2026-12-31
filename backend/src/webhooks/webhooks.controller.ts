@@ -96,29 +96,17 @@ export class WebhooksController {
 const RevenueCatWebhookSchema = z.object({
   event: z.object({
     id: z.string(),
-    type: z.enum([
-      "INITIAL_PURCHASE",
-      "RENEWAL",
-      "CANCELLATION",
-      "UNCANCELLATION",
-      "NON_RENEWING_PURCHASE",
-      "EXPIRATION",
-      "BILLING_ISSUE",
-      "PRODUCT_CHANGE",
-      "SUBSCRIPTION_PAUSED",
-      "SUBSCRIPTION_EXTENDED",
-      "TRANSFER",
-      "TEST", // RevenueCat dashboard “Send test event”
-    ]),
+    type: z.string().min(1), // RevenueCat adds types over time; the service ignores unknown ones
     // app_user_id is omitted for TRANSFER events
     app_user_id: z.string().optional(),
     original_app_user_id: z.string().optional(),
     aliases: z.array(z.string()).optional(), // May contain Firebase UID or RevenueCat IDs
     transferred_from: z.array(z.string()).optional(), // Only for TRANSFER: IDs losing entitlement
     transferred_to: z.array(z.string()).optional(), // Only for TRANSFER: IDs gaining entitlement
-    product_id: z.string().optional(),
-    period_type: z.enum(["NORMAL", "TRIAL", "INTRO"]).optional(),
-    purchased_at_ms: z.number().optional(),
+    // Unused fields stay loose: rejecting an event here loses the purchase.
+    product_id: z.string().nullish(),
+    period_type: z.string().nullish(), // NORMAL, TRIAL, INTRO, PROMOTIONAL, PREPAID…
+    purchased_at_ms: z.number().nullish(),
     expiration_at_ms: z.number().nullish(), // null for lifetime purchases
     environment: z.enum(["SANDBOX", "PRODUCTION"]).optional(),
     entitlement_ids: z.array(z.string()).nullish(), // RC test payloads often send null

@@ -302,6 +302,7 @@ describe("InviteCodeService", () => {
         USER_B_ID,
         USER_A_ID,
         mockManager,
+        "Invalid or expired invite code",
       );
       expect(result).toMatchObject({ connection: mockConnection });
     });
@@ -421,6 +422,7 @@ describe("InviteCodeService", () => {
         USER_A_ID,
         USER_B_ID,
         mockManager,
+        expect.stringContaining("We could not find this person"),
       );
       expect(result).toMatchObject({
         connection: mockConnection,

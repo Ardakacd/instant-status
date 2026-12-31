@@ -8,6 +8,7 @@ import { StructuredLogger } from "../common/logger/structured-logger";
 import { InjectRepository } from "@nestjs/typeorm";
 import { EntityManager, Repository } from "typeorm";
 import { Connection } from "../entities/connection.entity";
+import { RemovedFriend } from "../entities/removed-friend.entity";
 import { DeviceToken } from "../entities/device-token.entity";
 import { User } from "../entities/user.entity";
 import { isUserPremium, computePremiumGraceFlags } from "../utils/premium";
@@ -207,6 +208,7 @@ export class ConnectionsService {
   /**
    * Removes a connection between two users.
    * Since we use normalized pairs, removing the connection removes it from both sides.
+   * Records who removed whom, so the removed person can't reconnect with an old invite.
    */
   async delete(userId: string, friendId: string) {
     try {
@@ -219,7 +221,16 @@ export class ConnectionsService {
         throw new NotFoundException("Connection not found");
       }
 
-      await this.connectionRepository.remove(connection);
+      await this.connectionRepository.manager.transaction(async (manager) => {
+        const { affected } = await manager.delete(Connection, { id: connection.id });
+        // Both removed each other at once: only the first counts, or neither could reconnect.
+        if (!affected) throw new NotFoundException("Connection not found");
+        await manager.upsert(
+          RemovedFriend,
+          { remover_id: userId, removed_id: friendId },
+          ["remover_id", "removed_id"],
+        );
+      });
 
       // Widget snapshot is delta-updated; remove the peer from each side's stored list.
       void Promise.all([
@@ -334,10 +345,17 @@ export class ConnectionsService {
     });
   }
 
+  /**
+   * @param userId who is connecting (used the link or code)
+   * @param friendId who the link or code belongs to
+   * @param notFoundMessage the caller's usual "no such link/code" text, also shown to someone
+   * the owner removed, so that they can't tell the difference
+   */
   async createFromInvite(
     userId: string,
     friendId: string,
-    manager?: EntityManager
+    manager?: EntityManager,
+    notFoundMessage = "User not found"
   ) {
     if (userId === friendId) {
       throw new BadRequestException("Cannot connect to yourself");
@@ -364,6 +382,15 @@ export class ConnectionsService {
 
       if (existing) {
         throw new BadRequestException("You are already friends with this user");
+      }
+
+      // After a removal only the remover may reconnect.
+      const db = manager ?? this.connectionRepository.manager;
+      const removedByFriend = await db.findOne(RemovedFriend, {
+        where: { remover_id: friendId, removed_id: userId },
+      });
+      if (removedByFriend) {
+        throw new NotFoundException(notFoundMessage);
       }
 
       // Check friend limits for BOTH users before creating connection.
@@ -406,7 +433,14 @@ export class ConnectionsService {
         b_shows_status: true,
       });
 
-      const savedConnection = await repo.save(connection);
+      // Inside a transaction, insert under a savepoint: a unique violation would otherwise
+      // abort the whole transaction and make the recovery lookup below fail too.
+      const savedConnection = manager
+        ? await manager.transaction((nested) => nested.save(connection))
+        : await repo.save(connection);
+
+      // The remover came back: friends again, so forget the removal.
+      await db.delete(RemovedFriend, { remover_id: userId, removed_id: friendId });
 
       // Send push notification to the friend (the one who didn't initiate the connection)
       // Determine which user is the friend (the one receiving the notification)
@@ -445,23 +479,39 @@ export class ConnectionsService {
   }
 
   /**
-   * Before user row deletion: CASCADE removes connections without `delete()`, so peers never get
-   * `friend_removed` unless we push here.
+   * IDs of everyone connected to this user. Returns [] on failure: it only feeds
+   * best-effort pushes and must not block account deletion.
    */
-  async notifyPeersUserAccountDeleted(deletedUserId: string): Promise<void> {
+  async getPeerIds(userId: string): Promise<string[]> {
     try {
       const connections = await this.connectionRepository.find({
-        where: [{ user_id: deletedUserId }, { friend_id: deletedUserId }],
+        where: [{ user_id: userId }, { friend_id: userId }],
       });
-      if (connections.length === 0) return;
+      return [
+        ...new Set(
+          connections.map((c) =>
+            c.user_id === userId ? c.friend_id : c.user_id,
+          ),
+        ),
+      ];
+    } catch (error: any) {
+      this.logger.error(`getPeerIds: ${error.message}`, error.stack);
+      return [];
+    }
+  }
 
-      const peerIds = new Set<string>();
-      for (const c of connections) {
-        peerIds.add(c.user_id === deletedUserId ? c.friend_id : c.user_id);
-      }
-
+  /**
+   * After user row deletion: CASCADE removes connections without `delete()`, so peers never get
+   * `friend_removed` unless we push here. `peerIds` must be read (getPeerIds) before the
+   * deletion, while the connection rows still exist.
+   */
+  async notifyPeersUserAccountDeleted(
+    deletedUserId: string,
+    peerIds: string[],
+  ): Promise<void> {
+    try {
       await Promise.all(
-        [...peerIds].map((peerId) =>
+        peerIds.map((peerId) =>
           this.sendFriendRemovedSilentPush(peerId, deletedUserId),
         ),
       );
@@ -501,12 +551,14 @@ export class ConnectionsService {
         data: commonData,
         android: { priority: "high" as const },
         apns: {
+          // No alert content, so APNs requires the background type (mislabelled
+          // pushes may be delayed or dropped). The NSE never runs without an alert.
           headers: {
-            "apns-push-type": "alert",
+            "apns-push-type": "background",
             "apns-priority": "5",
           },
           payload: {
-            aps: { "content-available": 1, "mutable-content": 1 },
+            aps: { "content-available": 1 },
           },
         },
       });
@@ -554,12 +606,14 @@ export class ConnectionsService {
         data: commonData,
         android: { priority: "high" as const },
         apns: {
+          // No alert content, so APNs requires the background type (mislabelled
+          // pushes may be delayed or dropped). The NSE never runs without an alert.
           headers: {
-            "apns-push-type": "alert",
+            "apns-push-type": "background",
             "apns-priority": "5",
           },
           payload: {
-            aps: { "content-available": 1, "mutable-content": 1 },
+            aps: { "content-available": 1 },
           },
         },
       });

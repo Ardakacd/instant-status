@@ -92,6 +92,26 @@ export class AuthService {
   }
 
   /**
+   * The token's email_verified claim can be up to an hour old: verifying the email on the web
+   * doesn't refresh the phone's token. So before calling an email unverified, ask Firebase.
+   */
+  async isEmailVerified(decodedToken: admin.auth.DecodedIdToken): Promise<boolean> {
+    if (decodedToken.email_verified) return true;
+    try {
+      const { emailVerified } = await this.firebaseAdmin
+        .auth()
+        .getUser(decodedToken.uid);
+      return emailVerified === true;
+    } catch (error: any) {
+      // Fail-safe: treat as unverified rather than accidentally granting access
+      this.logger.warn(
+        `Could not check email verification for ${redactUid(decodedToken.uid)}: ${error.message}`,
+      );
+      return false;
+    }
+  }
+
+  /**
    * Atomic sync: verify token, get/create user, return full auth state in one response.
    * Eliminates race conditions from separate verify + getMe + checkEmailVerification calls.
    */
@@ -112,13 +132,14 @@ export class AuthService {
     );
 
     const onboarding = !user.first_name || !user.last_name;
-    // Fail-safe: if the claim is absent, treat as unverified rather than accidentally granting access
-    const emailVerified = decodedToken.email_verified ?? false;
+    const emailVerified = await this.isEmailVerified(decodedToken);
 
     // For new password users with unverified email, send verification once (non-blocking).
     // Guard with a 5-minute window on created_at so this only fires for genuinely new
     // signups — not for returning users who skipped onboarding and have an unverified email,
     // which would bypass the 3/min rate limit on the dedicated endpoint.
+    // Only on the very first sync (first_login_at not set yet): the app syncs each time it
+    // returns to the front, and every one of those would send another email.
     const signInProvider = (decodedToken as any).firebase?.sign_in_provider;
     const isNewSignup =
       user.created_at &&
@@ -128,7 +149,8 @@ export class AuthService {
       !emailVerified &&
       onboarding &&
       user.email &&
-      isNewSignup
+      isNewSignup &&
+      !user.first_login_at
     ) {
       this.sendEmailVerification(user.firebase_uid).catch((err) =>
         this.logger.warn(`Failed to send verification email: ${err.message}`),
@@ -307,7 +329,12 @@ export class AuthService {
       this.logger.log(
         `Skipping duplicate email verification send for ${redactUid(uid)} (sent ${now - lastSent}ms ago)`,
       );
-      return;
+      // Not a silent success: the app would say an email was sent. On 429 it shows this text
+      // and starts its resend countdown.
+      throw new HttpException(
+        "Please check your inbox, or wait a minute before requesting another email.",
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
     this.recentVerificationSends.set(uid, now);
     this.pruneRecentVerificationSends(now);

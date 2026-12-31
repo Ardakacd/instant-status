@@ -315,6 +315,79 @@ describe("StatusService", () => {
       ).rejects.toThrow(InternalServerErrorException);
     });
 
+    describe("push payload", () => {
+      const DAY_MS = 24 * 60 * 60 * 1000;
+
+      async function pushFor(status: Status, platform = "iOS") {
+        // Deliberately not the reloaded row's option: pushes must use the latter.
+        statusOptionService.getStatusOptionById.mockResolvedValue(
+          makeStatusOption({ id: "opt-requested", label: "Requested" }),
+        );
+        statusRepo.findOne.mockResolvedValue(status);
+        connectionRepo.find.mockResolvedValue([makeConnection()]);
+        deviceTokenRepo.find.mockResolvedValue([
+          { id: "t1", token: "tok", platform },
+        ]);
+        await service.updateStatus(userId, optionId, displayName);
+        await new Promise(setImmediate);
+        const [alert, background, ...rest] = mockSendEach.mock.calls[0][1];
+        expect(rest).toEqual([]);
+        return { alert, background };
+      }
+
+      it("sends short statuses at high priority and expires the alert with the status", async () => {
+        const expires = new Date(Date.now() + 2 * 60_000);
+        const { alert, background } = await pushFor(makeStatus({ expires_at: expires }));
+
+        expect(alert.android.priority).toBe("high");
+        expect(alert.android.ttl).toBeGreaterThan(110_000);
+        expect(alert.android.ttl).toBeLessThanOrEqual(120_000);
+        expect(alert.apns.headers["apns-priority"]).toBe("10");
+        expect(alert.apns.headers["apns-expiration"]).toBe(
+          String(Math.floor(expires.getTime() / 1000)),
+        );
+        // Silent widget refresh outlives the alert.
+        expect(Number(background.apns.headers["apns-expiration"])).toBeGreaterThan(
+          Number(alert.apns.headers["apns-expiration"]),
+        );
+      });
+
+      it.each([
+        ["no expiry", null],
+        ["a week-long expiry", new Date(Date.now() + 7 * DAY_MS)],
+      ])("caps the alert lifetime at 24h with %s", async (_name, expires_at) => {
+        const { alert } = await pushFor(makeStatus({ expires_at }));
+        expect(alert.android.ttl).toBe(DAY_MS);
+      });
+
+      it("sends Android a silent copy only when the alert expires early", async () => {
+        const short = await pushFor(
+          makeStatus({ expires_at: new Date(Date.now() + 60_000) }),
+          "Android",
+        );
+        expect(short.background).toEqual({
+          token: "tok",
+          data: short.alert.data,
+          android: { priority: "high", ttl: DAY_MS },
+        });
+
+        mockSendEach.mockClear();
+        expect((await pushFor(makeStatus(), "Android")).background).toBeUndefined();
+      });
+
+      it("takes content and timestamp from the same reloaded row", async () => {
+        const option = makeStatusOption({ id: "opt-busy", label: "Busy" });
+        const status = makeStatus({ option, option_id: option.id, note: "In a call" });
+        const { alert } = await pushFor(status);
+
+        expect(alert.data).toMatchObject({
+          option_id: "opt-busy",
+          note: "In a call",
+          timestamp: status.updated_at.toISOString(),
+        });
+      });
+    });
+
     it("still succeeds even if push notification fails (fire-and-forget)", async () => {
       const option = makeStatusOption();
       const updatedStatus = makeStatus();
@@ -382,6 +455,38 @@ describe("StatusService", () => {
       expect(result?.option).toBe(defaultOption);
       expect(result?.expires_at).toBeNull();
       expect(result?.note).toBeNull();
+      // Saved only if still expired, so a status set in the meantime is kept.
+      const [where] = statusRepo.update.mock.calls[0];
+      expect(where.user_id).toBe(expiredStatus.user_id);
+      expect(where.expires_at).toMatchObject({ type: "lessThanOrEqual" });
+    });
+
+    it.each([
+      ["resets it once premium and grace are over", -PREMIUM_GRACE_PERIOD_MS - 1000, "Available"],
+      ["keeps it during the grace period", -1000, "Gaming"],
+    ])("custom status: %s", async (_name, offset, expected) => {
+      const custom = makeStatusOption({ id: "opt-custom", user_id: userId, label: "Gaming" });
+      statusRepo.findOne.mockResolvedValue(
+        makeStatus({ option: custom, option_id: custom.id, note: "Ranked" }),
+      );
+      userRepo.findOne.mockResolvedValue(
+        makeUser({ premium_until: new Date(Date.now() + offset) }),
+      );
+      statusOptionService.getDefaultStatusOption.mockResolvedValue(makeStatusOption());
+      statusRepo.update.mockResolvedValue(undefined);
+
+      const result = await service.getUserStatus(userId);
+
+      expect(result?.option.label).toBe(expected);
+      if (expected === "Available") {
+        expect(result?.note).toBeNull();
+        expect(statusRepo.update).toHaveBeenCalledWith(
+          { user_id: userId, option_id: "opt-custom" },
+          { option_id: "opt-uuid-available", note: null, expires_at: null },
+        );
+      } else {
+        expect(statusRepo.update).not.toHaveBeenCalled();
+      }
     });
 
     it("throws InternalServerErrorException when the repository throws", async () => {
@@ -437,6 +542,35 @@ describe("StatusService", () => {
       expect(result[0].option?.label).toBe("Busy");
     });
 
+    it("shows the default once a friend's Pro and grace period are over, and saves it", async () => {
+      const conn = makeConnection();
+      const lapsed = makeUser({ id: bobId, premium_until: new Date(Date.now() - 10 * 24 * 3600 * 1000) });
+      const custom = makeStatusOption({ id: "opt-custom", user_id: bobId, label: "Gaming" });
+      connectionRepo.find.mockResolvedValue([conn]);
+      statusOptionService.getDefaultStatusOption.mockResolvedValue(makeStatusOption());
+      statusRepo.createQueryBuilder.mockReturnValue({
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue(undefined),
+      });
+      statusRepo.find.mockResolvedValue([
+        makeStatus({ user_id: bobId, user: lapsed, option_id: custom.id, option: custom, note: "Ranked" }),
+      ]);
+      statusRepo.update.mockResolvedValue({ affected: 1 });
+
+      const [bob] = await service.getFriendsStatus(userId);
+
+      expect(bob.option?.label).toBe("Available");
+      expect(bob.note).toBeNull();
+      // Conditional, so a status set in the meantime is kept.
+      expect(statusRepo.update).toHaveBeenCalledWith(
+        { user_id: bobId, option_id: "opt-custom" },
+        expect.objectContaining({ option_id: "opt-uuid-available", note: null }),
+      );
+    });
+
     it("returns default status for a friend when visibility is off (a_shows_status = false)", async () => {
       const defaultOption = makeStatusOption();
       const conn = makeConnection({ a_shows_status: false, b_shows_status: true });
@@ -456,6 +590,8 @@ describe("StatusService", () => {
 
       expect(result).toHaveLength(1);
       expect(result[0].option?.label).toBe("Available"); // default
+      // Newer than anything set before hiding, so clients drop late pushes for it.
+      expect(Date.now() - Date.parse(result[0].updated_at)).toBeLessThan(5000);
       expect(result[0].note).toBeNull();
     });
 

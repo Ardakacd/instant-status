@@ -12,7 +12,7 @@ import { User } from "../entities/user.entity";
 import { Status } from "../entities/status.entity";
 import { EmailService } from "../email/email.service";
 import { StatusOptionService } from "../status-option/status-option.service";
-import { LIFETIME_PREMIUM_UNTIL } from "../utils/premium";
+import { LIFETIME_PREMIUM_UNTIL, PREMIUM_GRACE_PERIOD_MS } from "../utils/premium";
 import { redactEmail, redactUid } from "../utils/redact";
 import { ConnectionsService } from "../connections/connections.service";
 
@@ -158,7 +158,8 @@ export class UserService {
    *
    * @param forceUpdate When true, bypasses the newDate > existingDate guard for
    *   extension events. Use for PRODUCT_CHANGE where a downgrade intentionally
-   *   moves premium_until earlier. Lifetime protection always applies.
+   *   moves premium_until earlier. With a null date it revokes access at once, without a
+   *   grace period (TRANSFER). Lifetime protection always applies.
    */
   async updatePremiumExpiration(
     id: string,
@@ -216,15 +217,22 @@ export class UserService {
       if (isLifetime) {
         this.logger.warn(`Blocked attempt to expire Lifetime user ${id}`);
       }
-      // Only set to null if the existing subscription has actually passed its end date
-      // This prevents a late "EXPIRATION" webhook from killing a very recent "RENEWAL"
-      else if (existingDate && existingDate <= now) {
-        user.premium_until = null;
-        shouldSave = true;
-        this.logger.log(`Premium expired/revoked for user ${id}`);
-      } else {
+      // Revoke: move the date past the grace window rather than clearing it, so the account
+      // is still recognised as a former subscriber.
+      else if (forceUpdate) {
+        const revokedAt = new Date(now.getTime() - PREMIUM_GRACE_PERIOD_MS);
+        if (existingDate && existingDate > revokedAt) {
+          user.premium_until = revokedAt;
+          shouldSave = true;
+          this.logger.log(`Premium revoked for user ${id}`);
+        }
+      }
+      // Natural expiry: premium_until already says when it ended, and the grace period is
+      // computed from it, so it must be kept. A date still in the future means a renewal
+      // was processed before this late event.
+      else {
         this.logger.debug(
-          `Ignored expiration for user ${id}. Current status still valid until ${existingDate?.toISOString()}`,
+          `Expiration for user ${id}: keeping premium_until ${existingDate?.toISOString()}`,
         );
       }
     }
@@ -297,11 +305,13 @@ export class UserService {
         throw new NotFoundException("User not found");
       }
 
-      // Delete first — cascade removes all related records (statuses, connections, invite codes, device tokens).
-      // Notify peers after the delete succeeds so we don't send false deletion notifications
-      // if the DB remove fails.
+      // Read peers before the delete: the cascade removes the connection rows
+      // (plus statuses, invite codes, device tokens), so they can't be looked up after.
+      const peerIds = await this.connectionsService.getPeerIds(id);
       await this.userRepository.remove(user);
-      await this.connectionsService.notifyPeersUserAccountDeleted(id);
+      // Notify only once the delete succeeded, so a failed remove sends nothing.
+      // Not awaited: a slow FCM must not hold up the response (errors are handled inside).
+      void this.connectionsService.notifyPeersUserAccountDeleted(id, peerIds);
       this.logger.log(`User ${id} deleted successfully`);
     } catch (error: any) {
       // Re-throw NotFoundException as-is

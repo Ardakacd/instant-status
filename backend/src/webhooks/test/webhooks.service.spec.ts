@@ -245,17 +245,44 @@ describe("WebhooksService", () => {
   describe("NON_RENEWING_PURCHASE", () => {
     it("sets LIFETIME_PREMIUM_UNTIL when no expiration provided", async () => {
       await service.handleRevenueCatEvent(
-        makeEvent({ type: "NON_RENEWING_PURCHASE" }) as any
+        makeEvent({
+          type: "NON_RENEWING_PURCHASE",
+          entitlement_ids: ["Instant Status Premium"],
+          expiration_at_ms: null,
+        }) as any
       );
       expect(mockUserService.updatePremiumExpirationByRevenueCatId).toHaveBeenCalledWith(
         "user_firebase_abc",
         LIFETIME_PREMIUM_UNTIL
       );
     });
+
+    it("keeps the end date of a time-limited grant", async () => {
+      const end = Date.now() + 7 * 24 * 3600 * 1000;
+      await service.handleRevenueCatEvent(
+        makeEvent({
+          type: "NON_RENEWING_PURCHASE",
+          period_type: "PROMOTIONAL",
+          entitlement_ids: ["Instant Status Premium"],
+          expiration_at_ms: end,
+        }) as any
+      );
+      expect(mockUserService.updatePremiumExpirationByRevenueCatId).toHaveBeenCalledWith(
+        "user_firebase_abc",
+        new Date(end)
+      );
+    });
+
+    it("grants nothing without the premium entitlement", async () => {
+      await service.handleRevenueCatEvent(
+        makeEvent({ type: "NON_RENEWING_PURCHASE", entitlement_ids: null }) as any
+      );
+      expect(mockUserService.updatePremiumExpirationByRevenueCatId).not.toHaveBeenCalled();
+    });
   });
 
   describe("EXPIRATION", () => {
-    it("sets premium_until to null (reverts user to free)", async () => {
+    it("reports a natural expiry (null, not forced)", async () => {
       await service.handleRevenueCatEvent(
         makeEvent({ type: "EXPIRATION" }) as any
       );
@@ -276,8 +303,54 @@ describe("WebhooksService", () => {
   });
 
   describe("TRANSFER", () => {
+    const usersById = (users: Record<string, Date | null>) =>
+      mockUserService.findUserByRevenueCatIdentifier.mockImplementation(async (id: string) =>
+        id in users ? { id: `db_${id}`, premium_until: users[id] } : null,
+      );
+    const transfer = (from: string[], to: string[]) =>
+      service.handleRevenueCatEvent(
+        makeEvent({
+          type: "TRANSFER",
+          app_user_id: undefined,
+          transferred_from: from,
+          transferred_to: to,
+        }) as any
+      );
+    const update = () => mockUserService.updatePremiumExpirationByRevenueCatId;
+
+    it("carries the paid-until date to the new user, then revokes the old one", async () => {
+      const until = new Date(Date.now() + 86_400_000);
+      usersById({ old: until, new: null });
+
+      await transfer(["old"], ["$RCAnonymousID:x", "new"]);
+
+      expect(update().mock.calls).toEqual([
+        ["new", until],
+        ["old", null, true],
+      ]);
+    });
+
+    it("does not copy a lapsed or lifetime date", async () => {
+      usersById({ lapsed: new Date(0), lifetime: LIFETIME_PREMIUM_UNTIL, new: null });
+
+      await transfer(["lapsed", "lifetime"], ["new"]);
+
+      expect(update()).not.toHaveBeenCalledWith("new", expect.anything());
+    });
+
+    it("changes nothing when both IDs belong to the same user", async () => {
+      mockUserService.findUserByRevenueCatIdentifier.mockResolvedValue({
+        id: "same",
+        premium_until: new Date(Date.now() + 86_400_000),
+      });
+
+      await transfer(["alias"], ["uid"]);
+
+      expect(update()).not.toHaveBeenCalled();
+    });
+
     it("revokes premium from all transferred_from users", async () => {
-      mockUserService.findUserByRevenueCatIdentifier.mockResolvedValue({ id: "db_user" });
+      usersById({ old_user_1: null, old_user_2: null });
 
       await service.handleRevenueCatEvent(
         makeEvent({
@@ -290,11 +363,13 @@ describe("WebhooksService", () => {
 
       expect(mockUserService.updatePremiumExpirationByRevenueCatId).toHaveBeenCalledWith(
         "old_user_1",
-        null
+        null,
+        true
       );
       expect(mockUserService.updatePremiumExpirationByRevenueCatId).toHaveBeenCalledWith(
         "old_user_2",
-        null
+        null,
+        true
       );
     });
 
@@ -327,7 +402,7 @@ describe("WebhooksService", () => {
     });
 
     it("throws and unclames event if a revocation call fails", async () => {
-      mockUserService.findUserByRevenueCatIdentifier.mockResolvedValue({ id: "db_user" });
+      usersById({ old_user_1: null });
       mockUserService.updatePremiumExpirationByRevenueCatId.mockRejectedValue(
         new Error("DB error")
       );

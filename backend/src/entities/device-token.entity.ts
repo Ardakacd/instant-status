@@ -16,7 +16,9 @@ export enum Platform {
 }
 
 @Entity("device_tokens")
-@Index(["user_id", "platform"], { unique: true })
+// One row per physical device: a token has exactly one owner, a user may have many devices.
+@Index("UQ_device_tokens_token", ["token"], { unique: true })
+@Index("IDX_device_tokens_user_id", ["user_id"])
 export class DeviceToken {
   @PrimaryGeneratedColumn("uuid")
   id: string;
